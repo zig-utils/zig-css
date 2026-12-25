@@ -89,6 +89,81 @@ pub const Data = union(enum) {
     }
 };
 
+/// Whether to go on after a node.
+pub const Next = enum {
+    /// With what is inside it.
+    into,
+    /// With what comes after it.
+    over,
+    stop,
+};
+
+/// Call `visit` for `node` and everything in it, in the order of the source.
+/// Returns false when it was stopped.
+pub fn walk(node: *Node, context: anytype, comptime visit: fn (@TypeOf(context), *Node) Next) bool {
+    switch (visit(context, node)) {
+        .into => {},
+        .over => return true,
+        .stop => return false,
+    }
+    switch (node.data) {
+        .stylesheet, .atrule_prelude, .block, .declaration_list, .value, .selector_list, .selector, .parentheses, .brackets => |children| {
+            for (children) |child| if (!walk(child, context, visit)) return false;
+        },
+        .rule => |rule| return walk(rule.prelude, context, visit) and walk(rule.block, context, visit),
+        .atrule => |atrule| {
+            if (atrule.prelude) |prelude| if (!walk(prelude, context, visit)) return false;
+            if (atrule.block) |block| return walk(block, context, visit);
+        },
+        .declaration => |declaration| return walk(declaration.value, context, visit),
+        .attribute_selector => |attribute| {
+            if (!walk(attribute.name, context, visit)) return false;
+            if (attribute.value) |value| return walk(value, context, visit);
+        },
+        .pseudo_class_selector, .pseudo_element_selector, .function => |function| {
+            for (function.children orelse return true) |child| if (!walk(child, context, visit)) return false;
+        },
+        else => {},
+    }
+    return true;
+}
+
+/// A copy of `node` that can be changed without changing the original. The text
+/// in it is shared.
+pub fn clone(arena: std.mem.Allocator, node: *const Node) std.mem.Allocator.Error!*Node {
+    const copy = try arena.create(Node);
+    copy.* = node.*;
+    switch (copy.data) {
+        .stylesheet, .atrule_prelude, .block, .declaration_list, .value, .selector_list, .selector, .parentheses, .brackets => |*children| {
+            children.* = try cloneList(arena, children.*);
+        },
+        .rule => |*rule| {
+            rule.prelude = try clone(arena, rule.prelude);
+            rule.block = try clone(arena, rule.block);
+        },
+        .atrule => |*atrule| {
+            if (atrule.prelude) |prelude| atrule.prelude = try clone(arena, prelude);
+            if (atrule.block) |block| atrule.block = try clone(arena, block);
+        },
+        .declaration => |*declaration| declaration.value = try clone(arena, declaration.value),
+        .attribute_selector => |*attribute| {
+            attribute.name = try clone(arena, attribute.name);
+            if (attribute.value) |value| attribute.value = try clone(arena, value);
+        },
+        .pseudo_class_selector, .pseudo_element_selector, .function => |*function| {
+            if (function.children) |children| function.children = try cloneList(arena, children);
+        },
+        else => {},
+    }
+    return copy;
+}
+
+fn cloneList(arena: std.mem.Allocator, children: List) std.mem.Allocator.Error!List {
+    const copies = try arena.alloc(*Node, children.len);
+    for (copies, children) |*copy, child| copy.* = try clone(arena, child);
+    return copies;
+}
+
 pub const JsonOptions = struct {
     /// Add where in `source` each node came from.
     positions: bool = false,
@@ -183,9 +258,9 @@ pub const Position = struct { line: usize, column: usize };
 
 /// One-based line and column of a byte offset.
 pub fn locate(source: []const u8, offset: usize) Position {
-    const before = source[0..offset];
+    const before = source[0..@min(offset, source.len)];
     const line_start = if (std.mem.findScalarLast(u8, before, '\n')) |newline| newline + 1 else 0;
-    return .{ .line = std.mem.countScalar(u8, before, '\n') + 1, .column = offset - line_start + 1 };
+    return .{ .line = std.mem.countScalar(u8, before, '\n') + 1, .column = before.len - line_start + 1 };
 }
 
 fn writePosition(name: []const u8, offset: u32, json: *std.json.Stringify, source: []const u8) !void {
@@ -223,4 +298,34 @@ fn writeUnescaped(json: *std.json.Stringify, text: []const u8) !void {
     }
     try json.writer.writeByte('"');
     json.endWriteRaw();
+}
+
+test "walk and clone" {
+    const parser = @import("parser.zig");
+    const printer = @import("printer.zig");
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const original = try parser.parse(arena, "@media print{a:not(.b){color:f(red)}}");
+    const copy = try clone(arena, original);
+    const Rename = struct {
+        words: usize = 0,
+
+        fn visit(self: *@This(), node: *Node) Next {
+            switch (node.data) {
+                .identifier => |*name| {
+                    self.words += 1;
+                    name.* = "x";
+                },
+                .selector_list => return .over,
+                else => {},
+            }
+            return .into;
+        }
+    };
+    var rename: Rename = .{};
+    try std.testing.expect(walk(copy, &rename, Rename.visit));
+    try std.testing.expectEqual(2, rename.words);
+    try std.testing.expectEqualStrings("@media x{a:not(.b){color:f(x)}}", try printer.print(arena, copy, .{}));
+    try std.testing.expectEqualStrings("@media print{a:not(.b){color:f(red)}}", try printer.print(arena, original, .{}));
 }
