@@ -110,6 +110,7 @@ const Processor = struct {
         const before_text = std.mem.trimStart(u8, indent, " \t");
         try self.body.appendSlice(self.arena, try self.probe.toNestedCss(self.arena, indent[0 .. indent.len - before_text.len]));
         for (self.probe.keyframes.keys()) |name| try self.generator.addKeyframes(name);
+        try self.generator.addProperties(self.probe);
         self.done = node.end;
     }
 

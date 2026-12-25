@@ -33,7 +33,7 @@ test "utilities match ts-css" {
     while (it.next()) |entry| {
         generator.reset();
         _ = try generator.add(entry.key_ptr.*);
-        const css = try generator.toCss(std.testing.allocator, .{ .preflight = false });
+        const css = try generator.toCss(std.testing.allocator, .{ .preflight = false, .properties = false });
         defer std.testing.allocator.free(css);
         const expected = try normalize(arena, ours.map.get(entry.key_ptr.*) orelse entry.value_ptr.*);
         const actual = try normalize(arena, css);

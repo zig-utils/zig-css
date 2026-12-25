@@ -14,6 +14,8 @@ const variants = @import("variants.zig");
 
 pub const base_layer = "tc-base";
 pub const utilities_layer = "tc-utilities";
+/// What the variables of utilities start with.
+const variable_prefix = "--tc-";
 
 /// One class applied to one selector.
 pub const Rule = struct {
@@ -46,6 +48,8 @@ pub const Generator = struct {
     classes: std.StringHashMapUnmanaged(bool) = .empty,
     rules: std.ArrayList(Rule) = .empty,
     keyframes: std.array_hash_map.String(void) = .empty,
+    /// The variables that utilities combine through.
+    properties: std.array_hash_map.String(void) = .empty,
 
     pub fn init(gpa: Allocator, config: *const Config) Generator {
         return .{ .arena = .init(gpa), .config = config };
@@ -61,6 +65,7 @@ pub const Generator = struct {
         self.classes = .empty;
         self.rules = .empty;
         self.keyframes = .empty;
+        self.properties = .empty;
     }
 
     /// Generate `class`. Returns whether it means anything.
@@ -195,6 +200,9 @@ pub const Generator = struct {
         });
         for (declarations) |declaration| {
             if (std.mem.eql(u8, declaration.property, "animation")) try self.useKeyframes(declaration.value);
+            // `[--tc-x:1]` is someone's own doing.
+            if (std.mem.startsWith(u8, declaration.property, variable_prefix) and !std.mem.eql(u8, declaration.property, parsed.utility))
+                try self.properties.put(arena, declaration.property, {});
         }
     }
 
@@ -221,6 +229,9 @@ pub const Generator = struct {
     pub const Options = struct {
         /// Include the base styles.
         preflight: bool = true,
+        /// Declare the variables utilities combine through, so that what is set
+        /// on an element does not reach the ones inside it.
+        properties: bool = true,
     };
 
     /// The complete stylesheet, owned by `gpa`.
@@ -243,6 +254,14 @@ pub const Generator = struct {
             try self.writeRules(&out, null);
             if (layered) try out.close();
         }
+        if (options.properties) for (self.properties.keys()) |name| {
+            try out.open(try std.fmt.allocPrint(self.arena.allocator(), "@property {s}", .{name}));
+            try out.line();
+            try out.text.appendSlice(gpa, "syntax: \"*\";");
+            try out.line();
+            try out.text.appendSlice(gpa, "inherits: false;");
+            try out.close();
+        };
         if (out.text.items.len > 0) try out.text.append(gpa, '\n');
         return out.text.toOwnedSlice(gpa);
     }
@@ -261,6 +280,14 @@ pub const Generator = struct {
         if (self.keyframes.contains(name) or self.keyframesCss(name) == null) return;
         const arena = self.arena.allocator();
         try self.keyframes.put(arena, try arena.dupe(u8, name), {});
+    }
+
+    /// Declare the variables `other` uses as well.
+    pub fn addProperties(self: *Generator, other: *const Generator) Error!void {
+        const arena = self.arena.allocator();
+        for (other.properties.keys()) |name| {
+            if (!self.properties.contains(name)) try self.properties.put(arena, try arena.dupe(u8, name), {});
+        }
     }
 
     fn writeFonts(self: *const Generator, out: *Output) Error!void {
@@ -490,19 +517,21 @@ const Order = struct {
 };
 
 const ranks: std.StaticStringMap(i8) = .initComptime(.{
-    .{ "mx", 1 },         .{ "my", 1 },         .{ "px", 1 },         .{ "py", 1 },         .{ "inset-x", 1 },
-    .{ "inset-y", 1 },    .{ "border-x", 1 },   .{ "border-y", 1 },   .{ "scroll-mx", 1 },  .{ "scroll-my", 1 },
-    .{ "scroll-px", 1 },  .{ "scroll-py", 1 },  .{ "space-x", 1 },    .{ "space-y", 1 },    .{ "gap-x", 1 },
-    .{ "gap-y", 1 },      .{ "overflow-x", 1 }, .{ "overflow-y", 1 }, .{ "leading", 1 },    .{ "rounded-t", 1 },
-    .{ "rounded-r", 1 },  .{ "rounded-b", 1 },  .{ "rounded-l", 1 },  .{ "rounded-s", 1 },  .{ "rounded-e", 1 },
-    .{ "mt", 2 },         .{ "mr", 2 },         .{ "mb", 2 },         .{ "ml", 2 },         .{ "ms", 2 },
-    .{ "me", 2 },         .{ "pt", 2 },         .{ "pr", 2 },         .{ "pb", 2 },         .{ "pl", 2 },
-    .{ "ps", 2 },         .{ "pe", 2 },         .{ "top", 2 },        .{ "right", 2 },      .{ "bottom", 2 },
-    .{ "left", 2 },       .{ "start", 2 },      .{ "end", 2 },        .{ "border-t", 2 },   .{ "border-r", 2 },
-    .{ "border-b", 2 },   .{ "border-l", 2 },   .{ "border-s", 2 },   .{ "border-e", 2 },   .{ "scroll-mt", 2 },
-    .{ "scroll-mr", 2 },  .{ "scroll-mb", 2 },  .{ "scroll-ml", 2 },  .{ "scroll-pt", 2 },  .{ "scroll-pr", 2 },
-    .{ "scroll-pb", 2 },  .{ "scroll-pl", 2 },  .{ "rounded-tl", 2 }, .{ "rounded-tr", 2 }, .{ "rounded-bl", 2 },
-    .{ "rounded-br", 2 }, .{ "rounded-ss", 2 }, .{ "rounded-se", 2 }, .{ "rounded-es", 2 }, .{ "rounded-ee", 2 },
+    .{ "mx", 1 },          .{ "my", 1 },               .{ "px", 1 },               .{ "py", 1 },         .{ "inset-x", 1 },
+    .{ "inset-y", 1 },     .{ "border-x", 1 },         .{ "border-y", 1 },         .{ "scroll-mx", 1 },  .{ "scroll-my", 1 },
+    .{ "scroll-px", 1 },   .{ "scroll-py", 1 },        .{ "space-x", 1 },          .{ "space-y", 1 },    .{ "gap-x", 1 },
+    .{ "gap-y", 1 },       .{ "overflow-x", 1 },       .{ "overflow-y", 1 },       .{ "leading", 1 },    .{ "rounded-t", 1 },
+    .{ "rounded-r", 1 },   .{ "rounded-b", 1 },        .{ "rounded-l", 1 },        .{ "rounded-s", 1 },  .{ "rounded-e", 1 },
+    .{ "mt", 2 },          .{ "mr", 2 },               .{ "mb", 2 },               .{ "ml", 2 },         .{ "ms", 2 },
+    .{ "me", 2 },          .{ "pt", 2 },               .{ "pr", 2 },               .{ "pb", 2 },         .{ "pl", 2 },
+    .{ "ps", 2 },          .{ "pe", 2 },               .{ "top", 2 },              .{ "right", 2 },      .{ "bottom", 2 },
+    .{ "left", 2 },        .{ "start", 2 },            .{ "end", 2 },              .{ "border-t", 2 },   .{ "border-r", 2 },
+    .{ "border-b", 2 },    .{ "border-l", 2 },         .{ "border-s", 2 },         .{ "border-e", 2 },   .{ "scroll-mt", 2 },
+    .{ "scroll-mr", 2 },   .{ "scroll-mb", 2 },        .{ "scroll-ml", 2 },        .{ "scroll-pt", 2 },  .{ "scroll-pr", 2 },
+    .{ "scroll-pb", 2 },   .{ "scroll-pl", 2 },        .{ "rounded-tl", 2 },       .{ "rounded-tr", 2 }, .{ "rounded-bl", 2 },
+    .{ "rounded-br", 2 },  .{ "rounded-ss", 2 },       .{ "rounded-se", 2 },       .{ "rounded-es", 2 }, .{ "rounded-ee", 2 },
+    .{ "translate-x", 1 }, .{ "translate-y", 1 },      .{ "scale-x", 1 },          .{ "scale-y", 1 },    .{ "skew-x", 1 },
+    .{ "skew-y", 1 },      .{ "border-spacing-x", 1 }, .{ "border-spacing-y", 1 },
 });
 
 fn rank(parsed: *const types.ParsedClass) i8 {
@@ -616,6 +645,39 @@ test "shortcuts nest, take variants and survive cycles" {
         \\  padding: 1rem !important;
         \\  padding-left: 0.5rem !important;
         \\  padding-right: 0.5rem !important;
+        \\}
+        \\
+    );
+}
+
+test "variables stay on their element" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const config: Config = .{ .theme = try .init(arena.allocator(), null) };
+    try expectCss(&config, &.{ "border-spacing-x-2", "border-spacing-1", "[--tc-own:1]" },
+        \\.border-spacing-1 {
+        \\  --tc-border-spacing-x: 0.25rem;
+        \\  --tc-border-spacing-y: 0.25rem;
+        \\  border-spacing: var(--tc-border-spacing-x, 0) var(--tc-border-spacing-y, 0);
+        \\}
+        \\
+        \\.\[--tc-own\:1\] {
+        \\  --tc-own: 1;
+        \\}
+        \\
+        \\.border-spacing-x-2 {
+        \\  --tc-border-spacing-x: 0.5rem;
+        \\  border-spacing: var(--tc-border-spacing-x, 0) var(--tc-border-spacing-y, 0);
+        \\}
+        \\
+        \\@property --tc-border-spacing-x {
+        \\  syntax: "*";
+        \\  inherits: false;
+        \\}
+        \\
+        \\@property --tc-border-spacing-y {
+        \\  syntax: "*";
+        \\  inherits: false;
         \\}
         \\
     );
