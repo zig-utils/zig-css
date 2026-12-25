@@ -30,8 +30,15 @@ const no_shadow = "0 0 #0000";
 /// Shadows, rings and their insets each own a variable, so they combine.
 const shadow_layers = "var(--tc-inset-shadow, 0 0 #0000), var(--tc-inset-ring-shadow, 0 0 #0000), var(--tc-ring-offset-shadow, 0 0 #0000), var(--tc-ring-shadow, 0 0 #0000), var(--tc-shadow, 0 0 #0000)";
 
+/// Whether `text` has several parts, as a shadow does and `rgb(1 2 3)` does not.
 fn hasSpace(text: []const u8) bool {
-    return std.mem.findAny(u8, text, &std.ascii.whitespace) != null;
+    var depth: usize = 0;
+    for (text) |c| switch (c) {
+        '(' => depth += 1,
+        ')' => depth -|= 1,
+        else => if (depth == 0 and std.ascii.isWhitespace(c)) return true,
+    };
+    return false;
 }
 
 /// An opacity after a whole shadow in brackets, which has its own color.
