@@ -94,11 +94,19 @@ fn endsInBackslash(text: []const u8) bool {
     return slashes % 2 == 1;
 }
 
+const byte_order_mark = "\u{FEFF}";
+
+/// `text` without the mark some editors put at the start of a file.
+pub fn skipMark(text: anytype) @TypeOf(text) {
+    return if (std.mem.startsWith(u8, text, byte_order_mark)) text[byte_order_mark.len..] else text;
+}
+
 pub const Tokenizer = struct {
     source: []const u8,
     index: usize = 0,
 
     pub fn next(self: *Tokenizer) Token {
+        if (self.index == 0) self.index = self.source.len - skipMark(self.source).len;
         const start = self.index;
         const kind = self.scan();
         return .{ .kind = kind, .start = @intCast(start), .end = @intCast(self.index) };

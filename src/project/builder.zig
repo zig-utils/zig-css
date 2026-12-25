@@ -57,11 +57,11 @@ pub fn build(gpa: Allocator, arena: Allocator, io: Io, root: Io.Dir, settings: *
 
     var authored: ?stylesheet.Result = null;
     if (file.input) |path| {
-        const source = root.readFileAlloc(io, path, arena, .unlimited) catch |err| switch (err) {
+        const source = css.tokenizer.skipMark(root.readFileAlloc(io, path, arena, .unlimited) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.Canceled => return error.Canceled,
             else => return error.InputUnreadable,
-        };
+        });
         authored = try stylesheet.process(arena, source, &generator);
         for (authored.?.problems) |problem| {
             const position = css.ast.locate(source, problem.offset);

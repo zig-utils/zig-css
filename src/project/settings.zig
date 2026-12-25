@@ -6,6 +6,7 @@ const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const Value = std.json.Value;
 const zig_config = @import("zig_config");
+const skipMark = @import("../css/tokenizer.zig").skipMark;
 const engine = @import("../engine/engine.zig");
 const Scanner = @import("scanner.zig");
 const Config = engine.config.Config;
@@ -130,12 +131,12 @@ pub const Loader = struct {
         for ([_][]const u8{ ".ts", ".mts", ".js", ".mjs", ".cjs" }) |script| {
             if (std.mem.eql(u8, extension, script)) return self.evaluate(path);
         }
-        const text = self.root.readFileAlloc(self.io, path, self.arena, .unlimited) catch |err| switch (err) {
+        const text = skipMark(self.root.readFileAlloc(self.io, path, self.arena, .unlimited) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.Canceled => return error.Canceled,
             error.FileNotFound => return self.fail("{s}: file not found", .{path}),
             else => return self.fail("{s}: {t}", .{ path, err }),
-        };
+        });
         blankComments(text);
         return text;
     }
@@ -314,11 +315,11 @@ pub const Loader = struct {
             .string => |name| engine.config.base_styles.get(name) orelse blk: {
                 if (!std.mem.endsWith(u8, name, ".css"))
                     return self.fail("preflights: there is no \"{s}\"; expected {s} or the path of a CSS file", .{ name, engine.config.base_style_names });
-                break :blk self.root.readFileAlloc(self.io, name, self.arena, .unlimited) catch |err| switch (err) {
+                break :blk skipMark(self.root.readFileAlloc(self.io, name, self.arena, .unlimited) catch |err| switch (err) {
                     error.OutOfMemory => return error.OutOfMemory,
                     error.Canceled => return error.Canceled,
                     else => return self.fail("preflights: {s}: {t}", .{ name, err }),
-                };
+                });
             },
             .object => |entries| blk: {
                 const css = entries.get("css") orelse Value.null;

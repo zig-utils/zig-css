@@ -476,6 +476,7 @@ test "broken input is kept" {
     try expectMinified("a{b;c:d", "a{b;c:d}");
     try expectMinified("}a{b:c}", "a{b:c}");
     try expectMinified("a{content:'x", "a{content:'x'}");
+    try expectMinified("\u{FEFF}a{b:c}", "a{b:c}");
     try expectMinified("a{b:url(x", "a{b:url(x)}");
     try expectMinified("?!{a:b}", "?!{a:b}");
 }
