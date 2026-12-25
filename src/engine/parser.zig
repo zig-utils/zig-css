@@ -176,6 +176,12 @@ fn parseArbitraryValue(arena: Allocator, parsed: *ParsedClass, token: []const u8
             }
         }
     }
+    // `w-[--x]`, from before there was `w-(--x)`. Only a few properties take the name itself.
+    if (std.mem.startsWith(u8, value, "--") and value.len > 2 and !contains(&.{ "transition", "will-change", "animate" }, name)) {
+        for (value) |c| {
+            if (!std.ascii.isAlphanumeric(c) and c != '-' and c != '_' and c < 0x80) break;
+        } else value = try std.fmt.allocPrint(arena, "var({s})", .{value});
+    }
     if (negative) value = try numbers.negate(arena, value);
     if (modifier) |text| {
         const fraction = try unwrap(arena, text);
@@ -399,6 +405,9 @@ test "parse" {
         .{ "bg-[url(/a_b.png)]", "bg", "url(/a_b.png)" },
         .{ "w-[var(--a_b,1px_)]", "w", "var(--a_b,1px )" },
         .{ "bg-(--a_b)", "bg", "var(--a_b)" },
+        .{ "w-[--x]", "w", "var(--x)" },
+        .{ "text-[length:--x]", "text", "var(--x)" },
+        .{ "transition-[--x]", "transition", "--x" },
         .{ "-mt-(--x)", "mt", "calc(var(--x) * -1)" },
         .{ "border-t-(length:--x)", "border-t", "var(--x)" },
         .{ "bg-(--x)/(--y)", "bg", "var(--x)/var(--y)" },
