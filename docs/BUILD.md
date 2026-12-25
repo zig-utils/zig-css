@@ -30,8 +30,6 @@ zig-css deliberately differs, the expected CSS is in
 
 - a class whose arbitrary `animation` names a known animation also emits its
   `@keyframes`;
-- negating an arbitrary `calc()` wraps it in another one instead of writing
-  `-calc(...)`, which is invalid;
 - class names cut off in the middle, or with a modifier that means nothing,
   generate nothing;
 - the colors of a gradient leave room for a position, as in `from-10%`;
