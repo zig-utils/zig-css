@@ -114,8 +114,25 @@ do not exist are reported with their line and column.
 `{ "enabled": true, "colonSyntax": false, "aliases": {} }`. With `colonSyntax`,
 `p:4` means `p-4`.
 
-`codeStrings` also looks for classes in the strings of scripts. It is on unless
-`{ "enabled": false }`.
+## Where classes are found
+
+- in `class` and `className` attributes, quoted or not, and in others whose name
+  ends in `class`, `Class`, `ClassName` or `ClassNames`;
+- in what frameworks add to them: `:class`, `x-class`, `ng-class`, `[class]`,
+  `[ngClass]`, `class:list` and `class={...}` with strings, lists and conditions
+  such as `{ hidden: !open }`, and `class:hidden={!open}` and `[class.hidden]`
+  for a single class;
+- in the template code inside an attribute: `{{ }}`, `{% %}`, `<% %>`, `<? ?>`;
+- in `class: "..."` and `:class => "..."`, and in `className` and `classList` in
+  scripts;
+- in the arguments of `cn`, `cx`, `clsx`, `classnames`, `cva`, `tv`, `twMerge`
+  and `twJoin`, and in `` tw`...` ``;
+- in every other string of a script, but only names with a `-`, `:`, `/` or `[`,
+  since single words are too common there.
+
+`codeStrings` turns the last two off with `{ "enabled": false }`. Names that are
+put together from pieces, as in `` `p-${size}` ``, cannot be found: write them
+in full or add them to `safelist`.
 
 `compileClass` turns `class=":tc: px-4 py-2"` into one generated class:
 `{ "enabled": true, "trigger": ":tc:", "classPrefix": "tc-", "outDir": "./dist" }`.

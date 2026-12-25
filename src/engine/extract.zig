@@ -32,61 +32,219 @@ pub const Classes = struct {
 };
 
 pub fn extract(classes: *Classes, content: []const u8, options: Options) Error!void {
-    var scanner: Scanner = .{ .classes = classes, .options = &options };
+    var scanner: Scanner = .{ .classes = classes, .options = &options, .patience = content.len *| 32 +| 1024 };
     try scanner.classAttributes(content);
-    if (options.code_strings) try scanner.codeStrings(content);
+    if (options.code_strings) {
+        try scanner.classCalls(content);
+        try scanner.codeStrings(content);
+    }
     if (options.attributes) |attribute_options| try attributes.extract(classes, content, attribute_options);
 }
 
 const Scanner = struct {
     classes: *Classes,
     options: *const Options,
+    /// How many more characters may be looked at for the end of something. In
+    /// text that only resembles code every bracket may be one that never
+    /// closes; looking for all of them to the end of a large file takes minutes.
+    patience: usize,
 
-    /// `class="..."`, `className={...}`, `class:list={...}`, `:class="..."`.
+    /// Count `length` characters as looked at. False when that was too many.
+    fn spend(self: *Scanner, length: usize) bool {
+        self.patience -|= length;
+        return self.patience > 0;
+    }
+
+    /// `class="..."`, `className={...}`, `class:list={...}`, `:class="..."`,
+    /// `inputClassName="..."`, `class: "..."`, `:class => [...]`, and the ones
+    /// that hold a single class, `class:flex={on}` and `[class.flex]="on"`.
     fn classAttributes(self: *Scanner, content: []const u8) Error!void {
+        var tags: Tags = .{ .content = content };
         var from: usize = 0;
-        while (std.mem.findPos(u8, content, from, "class")) |at| {
-            from = at + "class".len;
-            if (at > 0 and isNameCharacter(content[at - 1])) {
-                // `x-class` holds an expression, like `:class`.
-                if (!std.mem.endsWith(u8, content[0..at], "x-") or (at > 2 and isNameCharacter(content[at - 3]))) continue;
+        while (std.mem.findPos(u8, content, from, "lass")) |found| {
+            const previous = from;
+            from = found + "lass".len;
+            if (found == 0 or (content[found - 1] != 'c' and content[found - 1] != 'C')) continue;
+            const at = found - 1;
+            const before = if (at > 0) content[at - 1] else 0;
+            // `subclass` is a word of its own, `inputClass` and `enter-class` are not.
+            if (content[at] == 'c' and (isAlphanumeric(before) or before == '$')) continue;
+            var start = at;
+            while (start > previous and (isNameCharacter(content[start - 1]) or content[start - 1] == ':')) start -= 1;
+            const prefix = content[start..at];
+
+            const after = content[from..];
+            if (std.mem.startsWith(u8, after, "List.")) {
+                const open = from + "List.".len + nameLength(after["List.".len..]);
+                if (open < content.len and content[open] == '(') if (self.closing(content, open)) |end| {
+                    try self.expression(content[open + 1 .. end]);
+                    from = end + 1;
+                };
+                continue;
             }
-            const bound = at > 0 and (content[at - 1] == ':' or content[at - 1] == '-');
-            var rest = content[from..];
-            for ([_][]const u8{ "Name", ":list" }) |suffix| rest = std.mem.cutPrefix(u8, rest, suffix) orelse rest;
+            const alone = prefix.len == 0;
+            if (alone and before == '[' and std.mem.startsWith(u8, after, ".")) {
+                const end = self.closing(content, at - 1) orelse continue;
+                try self.words(content[from + 1 .. end], .expression);
+                from = end + 1;
+                continue;
+            }
+            if (alone and std.mem.startsWith(u8, after, ":") and !std.mem.startsWith(u8, after, ":list") and tags.enclose(at)) {
+                const name = after[1..][0..self.directiveLength(after[1..])];
+                if (name.len > 0) {
+                    try self.words(name, .expression);
+                    from += 1 + name.len;
+                    continue;
+                }
+            }
+
+            var rest = after;
+            for ([_][]const u8{ "Names", "Name", "es", ":list" }) |suffix| {
+                rest = std.mem.cutPrefix(u8, rest, suffix) orelse continue;
+                break;
+            }
+            // `[class]`, `[ngClass]`
+            const bracketed = start > 0 and content[start - 1] == '[' and std.mem.startsWith(u8, rest, "]");
+            const quoted = start > 0 and rest.len > 0 and (rest[0] == '"' or rest[0] == '\'') and content[start - 1] == rest[0];
+            if (bracketed or quoted) rest = rest[1..];
+            var bound = bracketed or std.mem.findScalar(u8, prefix, ':') != null or std.mem.eql(u8, prefix, "x-") or std.mem.eql(u8, prefix, "ng-");
+            const tight = rest.len > 1 and rest[0] == '=' and rest[1] != '>' and !isSpace(rest[1]);
             rest = std.mem.trimStart(u8, rest, &std.ascii.whitespace);
-            rest = std.mem.trimStart(u8, std.mem.cutPrefix(u8, rest, "=") orelse continue, &std.ascii.whitespace);
+            // Ruby's `:class => "flex"` is not an expression, unlike `:class="..."`.
+            if (std.mem.startsWith(u8, rest, "=>")) bound = false;
+            rest = for ([_][]const u8{ "=>", "=", ":" }) |separator| {
+                if (std.mem.cutPrefix(u8, rest, separator)) |value| break value;
+            } else continue;
+            rest = std.mem.trimStart(u8, rest, &std.ascii.whitespace);
+            // Lit's `class=${classMap({ flex: on })}`
+            if (std.mem.startsWith(u8, rest, "${")) rest = rest[1..];
             if (rest.len == 0) continue;
 
-            const start = content.len - rest.len;
+            const value_start = content.len - rest.len;
             switch (rest[0]) {
                 '"', '\'' => {
-                    const end = std.mem.findScalarPos(u8, rest, 1, rest[0]) orelse continue;
+                    const end = self.attributeEnd(rest) orelse continue;
                     const value = rest[1..end];
                     if (!bound) try self.markup(value);
                     if (bound or std.mem.findAny(u8, value, "\"'`") != null) try self.expression(value);
-                    from = start + end + 1;
+                    from = value_start + end + 1;
                 },
-                '{' => {
-                    const end = closingBrace(rest, 0) orelse continue;
+                '`' => {
+                    const literal = try self.readLiteral(content, value_start, .expression) orelse continue;
+                    try self.words(literal.text, .expression);
+                    from = literal.end;
+                },
+                '{', '[', '(' => {
+                    const end = self.closing(rest, 0) orelse continue;
                     try self.expression(rest[1..end]);
-                    from = start + end + 1;
+                    from = value_start + end + 1;
                 },
-                else => {},
+                // `<p class=flex>`
+                else => if (tight and tags.enclose(at)) {
+                    const value = rest[0 .. std.mem.findAny(u8, rest, ">" ++ std.ascii.whitespace) orelse rest.len];
+                    try self.words(value, .markup);
+                    from = value_start + value.len;
+                },
             }
         }
+    }
+
+    /// The arguments of functions that only take classes, as in `cn('flex')`
+    /// and `` tw`flex` ``.
+    fn classCalls(self: *Scanner, content: []const u8) Error!void {
+        var from: usize = 0;
+        while (std.mem.findAnyPos(u8, content, from, "(`")) |at| {
+            from = at + 1;
+            var start = at;
+            while (start > 0 and (isAlphanumeric(content[start - 1]) or content[start - 1] == '_' or content[start - 1] == '$')) start -= 1;
+            if (!class_functions.has(content[start..at])) continue;
+            if (content[at] == '`') {
+                const literal = try self.readLiteral(content, at, .expression) orelse continue;
+                try self.words(literal.text, .expression);
+                from = literal.end;
+            } else if (self.closing(content, at)) |end| {
+                try self.expression(content[at + 1 .. end]);
+                from = end + 1;
+            }
+        }
+    }
+
+    /// The quote that ends the attribute value starting with one. Code in between
+    /// may have quotes of its own.
+    fn attributeEnd(self: *Scanner, text: []const u8) ?usize {
+        if (self.patience == 0) return std.mem.findScalarPos(u8, text, 1, text[0]);
+        var i: usize = 1;
+        outer: while (i < text.len) {
+            if (text[i] == text[0]) return i;
+            for (holes) |hole| if (std.mem.startsWith(u8, text[i..], hole[0])) {
+                const end = std.mem.findPos(u8, text, i + hole[0].len, hole[1]);
+                if (!self.spend((end orelse text.len) - i)) return null;
+                i = (end orelse continue) + hole[1].len;
+                continue :outer;
+            };
+            // Svelte's `{on ? "a" : "b"}` and Razor's `@(on ? "a" : "b")`
+            const embedded = (text[i] == '{' and (i == 1 or isSpace(text[i - 1]))) or (text[i] == '(' and text[i - 1] == '@');
+            if (embedded) if (self.closing(text, i)) |end| if (std.mem.findScalar(u8, text[i..end], '\n') == null) {
+                i = end;
+            };
+            i += 1;
+        }
+        _ = self.spend(text.len);
+        return null;
+    }
+
+    /// The class in `class:hover:w-[calc(1px+2px)]={on}`.
+    fn directiveLength(self: *Scanner, text: []const u8) usize {
+        if (self.patience == 0) return 0;
+        var depth: usize = 0;
+        for (text, 0..) |c, i| switch (c) {
+            '[' => depth += 1,
+            ']' => depth -|= 1,
+            '=', '>', '{', '"', '\'', ' ', '\t', '\r', '\n' => if (depth == 0) return i,
+            else => {},
+        };
+        _ = self.spend(text.len);
+        return text.len;
+    }
+
+    /// What closes the bracket at `open`, ignoring those in strings.
+    fn closing(self: *Scanner, text: []const u8, open: usize) ?usize {
+        if (self.patience == 0) return null;
+        var i = open;
+        defer _ = self.spend(@min(i, text.len) - open);
+        const opener = text[open];
+        const closer: u8 = switch (opener) {
+            '(' => ')',
+            '[' => ']',
+            else => '}',
+        };
+        var depth: usize = 0;
+        while (i < text.len) : (i += 1) switch (text[i]) {
+            '"', '\'', '`' => |quote| {
+                var end = i + 1;
+                while (end < text.len and text[end] != quote) end += if (text[end] == '\\') @as(usize, 2) else 1;
+                // An apostrophe in text is not a string.
+                if (end < text.len) i = end;
+            },
+            else => |c| if (c == opener) {
+                depth += 1;
+            } else if (c == closer) {
+                depth -= 1;
+                if (depth == 0) return i;
+            },
+        };
+        return null;
     }
 
     /// Plain attribute text, which a template may have put expressions into.
     fn markup(self: *Scanner, value: []const u8) Error!void {
         const text = try self.classes.arena.dupe(u8, value);
-        blankHoles(text, "${", "}");
-        blankHoles(text, "{{", "}}");
+        for (holes) |hole| blankHoles(text, hole[0], hole[1]);
         std.mem.replaceScalar(u8, text, '`', ' ');
         try self.words(text, .markup);
     }
 
-    /// The string literals of an expression.
+    /// The string literals of an expression, and the names in `{ flex: on }`.
     fn expression(self: *Scanner, text: []const u8) Error!void {
         var i: usize = 0;
         while (i < text.len) {
@@ -101,6 +259,13 @@ const Scanner = struct {
                 },
                 // The quotes in `content-['x']` belong to the class.
                 '[' => i = if (i > 0 and text[i - 1] == '-') bracketEnd(text, i) orelse i + 1 else i + 1,
+                '{', ',' => {
+                    i += 1;
+                    if (key(text[i..])) |name| {
+                        try self.words(name, .expression);
+                        i += std.mem.find(u8, text[i..], name).? + name.len;
+                    }
+                },
                 else => i += 1,
             }
         }
@@ -183,7 +348,7 @@ const Scanner = struct {
                 if (i + 1 < content.len) try out.append(self.classes.arena, content[i + 1]);
                 i += 2;
             } else if (hole) {
-                const end = closingBrace(content, i + 1) orelse return null;
+                const end = self.closing(content, i + 1) orelse return null;
                 const inside = content[i + 2 .. end];
                 if (origin == .code) try self.codeStrings(inside) else try self.expression(inside);
                 try out.append(self.classes.arena, ' ');
@@ -260,6 +425,44 @@ const Tag = struct {
     }
 };
 
+const class_functions: std.StaticStringMap(void) = .initComptime(.{
+    .{"cn"}, .{"cx"}, .{"clsx"}, .{"cva"}, .{"tv"}, .{"tw"}, .{"twMerge"}, .{"twJoin"}, .{"classNames"}, .{"classnames"},
+});
+
+/// What the template languages put their code between.
+const holes = [_][2][]const u8{ .{ "${", "}" }, .{ "{{", "}}" }, .{ "{%", "%}" }, .{ "<%", "%>" }, .{ "<?", "?>" } };
+
+/// The name at the start of `text` when it is the key of a condition, as in
+/// `{ flex: on }`. In `{ root: 'flex' }` it only says what the class is for.
+fn key(text: []const u8) ?[]const u8 {
+    const rest = std.mem.trimStart(u8, text, &std.ascii.whitespace);
+    for (rest, 0..) |c, end| {
+        if (isAlphanumeric(c)) continue;
+        if (end == 0) return null;
+        const value = std.mem.trimStart(u8, std.mem.cutPrefix(u8, std.mem.trimStart(u8, rest[end..], &std.ascii.whitespace), ":") orelse return null, &std.ascii.whitespace);
+        return if (value.len > 0 and std.mem.findScalar(u8, "\"'`[{", value[0]) == null) rest[0..end] else null;
+    }
+    return null;
+}
+
+/// Which positions of a text are inside tags. They have to be asked in order.
+const Tags = struct {
+    content: []const u8,
+    index: usize = 0,
+    inside: bool = false,
+
+    fn enclose(self: *Tags, position: usize) bool {
+        while (self.index < position) : (self.index += 1) switch (self.content[self.index]) {
+            '<' => self.inside = std.ascii.isAlphabetic(self.content[self.index + 1]), // `position` comes after it
+            '>' => if (self.index == 0 or self.content[self.index - 1] != '=') { // `=>` does not end one
+                self.inside = false;
+            },
+            else => {},
+        };
+        return self.inside;
+    }
+};
+
 fn isNameCharacter(c: u8) bool {
     return isAlphanumeric(c) or c == '-' or c == '_' or c == '$' or c == '.';
 }
@@ -271,27 +474,6 @@ fn blankHoles(text: []u8, open: []const u8, close: []const u8) void {
         @memset(text[start .. end + close.len], ' ');
         from = end + close.len;
     }
-}
-
-/// The `}` matching the `{` at `open`, ignoring braces in strings.
-fn closingBrace(text: []const u8, open: usize) ?usize {
-    var depth: usize = 0;
-    var i = open;
-    while (i < text.len) : (i += 1) switch (text[i]) {
-        '{' => depth += 1,
-        '}' => {
-            depth -= 1;
-            if (depth == 0) return i;
-        },
-        '"', '\'', '`' => |quote| {
-            var end = i + 1;
-            while (end < text.len and text[end] != quote) end += if (text[end] == '\\') @as(usize, 2) else 1;
-            // An apostrophe in text is not a string.
-            if (end < text.len) i = end;
-        },
-        else => {},
-    };
-    return null;
 }
 
 const regex_keywords: std.StaticStringMap(void) = .initComptime(.{
@@ -457,6 +639,37 @@ test "class expressions" {
     try expectClasses("<a className={cn('flex', on && \"hidden\", `p-${n ? 'x' : 4} m-1`)}>", options, "flex hidden x p- m-1");
     try expectClasses("<a :class=\"{ 'block': open, active }\" x-class='[\"grid\"]'>", options, "block grid");
     try expectClasses("<a class:list={['flex', { 'p-4': ok }]}>", options, "flex p-4");
+}
+
+test "frameworks" {
+    const options: Options = .{ .code_strings = false };
+    try expectClasses("<p on:click={() => go()} class:flex={on} class:hover:w-[calc(1px+2px)] class=\"p-1 {on ? \"m-1\" : 'm-2'}\">", options, "flex hover:w-[calc(1px+2px)] p-1 m-1 m-2");
+    try expectClasses("<p [class.flex]=\"on\" [class.w-[1px]]=\"on\" [ngClass]=\"{ grid: on, 'm-1': !on }\" [class]=\"'p-1'\">", options, "flex w-[1px] grid m-1 p-1");
+    try expectClasses("<X inputClassName=\"flex\" classNames={{ table: \"grid\", root: 'm-1' }} enter-class=\"p-1\">", options, "flex grid m-1 p-1");
+    try expectClasses("<%= f class: [\"flex\", (\"grid\" if x)] %><%= f :class => 'm-1' %>{\"class\": \"p-1\"}", options, "flex grid m-1 p-1");
+    try expectClasses("<p class=\"<%= x ? \"flex\" : 'grid' %> m-1{% if x == \"y\" %} p-1{% endif %}\">", options, "m-1 p-1 flex grid y");
+    try expectClasses("el.className = 'flex'; el.classList.toggle('grid', x); el.className = `m-1`", options, "flex grid m-1");
+    try expectClasses("<p class=${classMap({ flex: on, 'm-1': !on })}>", options, "flex m-1");
+    try expectClasses("<p class=flex id=x><p class=>class = later; subclass: 'no', class: string", options, "flex");
+}
+
+test "text that never closes" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const count = 20_000;
+    for ([_][]const u8{ "x = { class: b, ", "a => class=b; ", "class=\"{ ", "cn(( ", "class={ ", "[class.a ", "class=\"<% ", "<p class:a[ ", "cn`${ " }) |piece| {
+        const content = try arena.allocator().alloc(u8, piece.len * count);
+        for (0..count) |i| @memcpy(content[i * piece.len ..][0..piece.len], piece);
+        var classes: Classes = .{ .arena = arena.allocator() };
+        var scanner: Scanner = .{ .classes = &classes, .options = &.{}, .patience = content.len * 32 };
+        try scanner.classAttributes(content);
+        try scanner.classCalls(content);
+        _ = arena.reset(.retain_capacity);
+    }
+}
+
+test "class functions" {
+    try expectClasses("cva('flex', { variants: { size: { block: 'grid p-1' } }, x: { hidden: on } }) + tw`inline` + other('no')", .{}, "flex grid p-1 hidden inline");
 }
 
 test "code strings" {
