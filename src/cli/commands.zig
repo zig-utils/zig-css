@@ -14,6 +14,7 @@ pub const version = @import("build_options").version;
 
 const config_option: args.Option = .{ .name = "config", .short = 'c', .value = "path", .help = "Path to config file" };
 const output_option: args.Option = .{ .name = "output", .short = 'o', .value = "path", .help = "Output CSS file path" };
+const print_option: args.Option = .{ .name = "output", .short = 'o', .value = "path", .help = "Write to a file instead of printing" };
 const verbose_option: args.Option = .{ .name = "verbose", .help = "Show detailed output" };
 const watch_options = [_]args.Option{
     output_option,
@@ -77,18 +78,19 @@ pub const commands = [_]Entry{
         .operand = "file",
         .help = "Minify a CSS file and print the result",
         .options = &.{
+            print_option,
             .{ .name = "no-comments", .help = "Also remove /*! ... */ comments" },
             .{ .name = "block", .help = "The file holds declarations, as in a style attribute" },
         },
-        .examples = &.{ "minify styles.css > styles.min.css", "minify -" },
+        .examples = &.{ "minify styles.css -o styles.min.css", "minify -" },
     }, minify },
     .{ .{
         .name = "parse",
         .operand = "file",
         .help = "Print the syntax tree of a CSS file as JSON",
-        .options = &.{.{ .name = "positions", .help = "Include source positions" }},
+        .options = &.{ print_option, .{ .name = "positions", .help = "Include source positions" } },
     }, parse },
-    .{ .{ .name = "format", .operand = "file", .help = "Print a CSS file with uniform spacing, on one line" }, format },
+    .{ .{ .name = "format", .operand = "file", .help = "Print a CSS file with uniform spacing, on one line", .options = &.{print_option} }, format },
     .{ .{ .name = "version", .help = "Show the version" }, showVersion },
 };
 
@@ -146,6 +148,13 @@ pub const Context = struct {
             error.OutOfMemory => err,
             else => self.fail("Could not read {s}: {t}", .{ path, err }),
         };
+    }
+
+    /// Print `text`, or write it where `--output` says.
+    fn emit(self: *Context, text: []const u8) !void {
+        const path = self.args.get("output") orelse return self.out.writeAll(text);
+        project.builder.write(self.arena, self.io, self.cwd, path, text) catch |err|
+            return self.fail("Could not write {s}: {t}", .{ path, err });
     }
 
     fn printSize(self: *Context, bytes: usize) !void {
@@ -439,19 +448,22 @@ fn minify(ctx: *Context) !void {
         try css.minifyDeclarations(ctx.arena, source, comments)
     else
         try css.minify(ctx.arena, source, comments);
-    try ctx.out.print("{s}\n", .{result});
+    try ctx.emit(try std.mem.concat(ctx.arena, u8, &.{ result, "\n" }));
 }
 
 fn parse(ctx: *Context) !void {
     const source = try ctx.operand();
     const root = try css.parse(ctx.arena, source);
-    var json: std.json.Stringify = .{ .writer = ctx.out, .options = .{ .whitespace = .indent_2 } };
+    var text: Io.Writer.Allocating = .init(ctx.arena);
+    var json: std.json.Stringify = .{ .writer = &text.writer, .options = .{ .whitespace = .indent_2 } };
     try css.ast.writeJson(root, &json, .{ .positions = ctx.args.has("positions"), .source = source, .filename = ctx.args.operand.? });
-    try ctx.out.writeByte('\n');
+    try text.writer.writeByte('\n');
+    try ctx.emit(text.written());
 }
 
 fn format(ctx: *Context) !void {
-    try ctx.out.print("{s}\n", .{std.mem.trimEnd(u8, try css.format(ctx.arena, try ctx.operand()), "\n")});
+    const result = std.mem.trimEnd(u8, try css.format(ctx.arena, try ctx.operand()), "\n");
+    try ctx.emit(try std.mem.concat(ctx.arena, u8, &.{ result, "\n" }));
 }
 
 fn showVersion(ctx: *Context) !void {
@@ -605,6 +617,9 @@ test "CSS tools" {
     try std.testing.expectEqualStrings("color:#fff;margin:0\n", (try runIn(arena, tmp.dir, &.{ "minify", "--block", "b.css" })).out);
     try expectContains((try runIn(arena, tmp.dir, &.{ "format", "a.css" })).out, "/*! x */a{color:#ff0000}\n");
     try expectContains((try runIn(arena, tmp.dir, &.{ "parse", "a.css" })).out, "\"type\": \"StyleSheet\"");
+    const written = try runIn(arena, tmp.dir, &.{ "minify", "a.css", "-o", "out/a.css" });
+    try std.testing.expectEqualStrings("", written.out);
+    try std.testing.expectEqualStrings("/*! x */a{color:red}\n", try tmp.dir.readFileAlloc(std.testing.io, "out/a.css", arena, .unlimited));
     const missing = try runIn(arena, tmp.dir, &.{ "minify", "gone.css" });
     try std.testing.expectEqual(1, missing.code);
     try expectContains(missing.err, "File not found: gone.css");
