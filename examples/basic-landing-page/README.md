@@ -1,32 +1,12 @@
-# Basic Landing Page Example
+# Landing page
 
-A simple landing page showcasing Zig zig-css's capabilities.
-
-## Features Demonstrated
-
-- **Responsive Design**: Mobile-first responsive layout using `sm:`, `md:` breakpoints
-- **Dark Mode**: Full dark mode support with `dark:` variant
-- **Interactive States**: Hover effects and transitions
-- **Flexbox & Grid**: Modern layout utilities
-- **Typography**: Font sizes, weights, and text styling
-- **Colors**: Background, text, and border colors
-- **Shadows**: Box shadows and elevation
-- **Spacing**: Padding, margins, and gaps
-
-## Build Instructions
-
-From the repository root:
+A responsive page with dark mode, hover states, grid and flexbox.
 
 ```bash
-# Build the CSS
-./zig-out/bin/zig-css build examples/basic-landing-page/index.html -o examples/basic-landing-page/styles.css
-
-# Watch for changes
-./zig-out/bin/zig-css watch examples/basic-landing-page/index.html -o examples/basic-landing-page/styles.css
+cd examples/basic-landing-page
+zig-css build
 ```
 
-## Usage
-
-Open `index.html` in your browser to see the landing page.
-
-To enable dark mode, add the `dark` class to the `<html>` element or use your browser's dark mode preference.
+This reads `css.config.json` and writes `styles.css`. Open `index.html` to see
+the result; add the class `dark` to `<html>` for dark mode. `zig-css watch`
+rebuilds as you edit.

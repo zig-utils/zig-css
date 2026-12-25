@@ -1,0 +1,5 @@
+{
+  "content": ["./index.html"],
+  "output": "./styles.css",
+  "minify": false
+}
