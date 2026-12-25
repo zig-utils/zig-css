@@ -103,6 +103,11 @@ pub fn minMaxSizing(ctx: *Context) Error!bool {
 /// `space-*` and `divide-*` style every child but the first.
 const between_children = "> :not([hidden]) ~ :not([hidden])";
 
+/// A length for use in math, where a plain `0` is a number.
+fn mathLength(text: []const u8) []const u8 {
+    return if (std.mem.eql(u8, text, "0")) "0px" else text;
+}
+
 pub fn space(ctx: *Context) Error!bool {
     const text = ctx.value() orelse return false;
     const horizontal = ctx.is("space-x");
@@ -113,7 +118,7 @@ pub fn space(ctx: *Context) Error!bool {
 
     const negative = !ctx.class.arbitrary and text[0] == '-';
     const positive = try ctx.spacing(if (negative) text[1..] else text) orelse return false;
-    const gap = if (negative) try ctx.negate(positive) else positive;
+    const gap = mathLength(if (negative) try ctx.negate(positive) else positive);
     try ctx.put(reverse, "0");
     if (horizontal) {
         try ctx.put("margin-right", try ctx.print("calc({s} * var({s}))", .{ gap, reverse }));
@@ -138,7 +143,7 @@ pub fn divide(ctx: *Context) Error!bool {
     const raw = ctx.value();
     if (raw) |text| if (std.mem.eql(u8, text, "reverse")) return ctx.emit(reverse, "1");
 
-    const width = if (raw) |text| try dividerWidth(ctx, text) orelse return false else "1px";
+    const width = if (raw) |text| mathLength(try context.pixels(ctx, text) orelse return false) else "1px";
     try ctx.put(reverse, "0");
     if (horizontal) {
         try ctx.put("border-right-width", try ctx.print("calc({s} * var({s}))", .{ width, reverse }));
@@ -148,11 +153,6 @@ pub fn divide(ctx: *Context) Error!bool {
         try ctx.put("border-bottom-width", try ctx.print("calc({s} * var({s}))", .{ width, reverse }));
     }
     return true;
-}
-
-fn dividerWidth(ctx: *const Context, text: []const u8) Error!?[]const u8 {
-    if (std.mem.eql(u8, text, "0")) return "0";
-    return context.pixels(ctx, text);
 }
 
 const border_styles = [_][]const u8{ "solid", "dashed", "dotted", "double", "hidden", "none" };
