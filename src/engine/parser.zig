@@ -1,0 +1,356 @@
+//! Splitting a class name into variants, utility and value.
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const Error = Allocator.Error;
+const numbers = @import("numbers.zig");
+const tables = @import("data/tables.zig");
+const ParsedClass = @import("types.zig").ParsedClass;
+
+/// Utilities that are a single word even though they contain a dash.
+const whole_names = [_][]const u8{
+    "inline-block",     "inline-flex", "inline-grid",       "flex-row",    "flex-row-reverse", "flex-col",
+    "flex-col-reverse", "flex-wrap",   "flex-wrap-reverse", "flex-nowrap", "flex-1",           "flex-auto",
+    "flex-initial",     "flex-none",   "flex-grow",         "flex-shrink", "divide-x",         "divide-y",
+};
+
+/// Utilities whose own name contains a dash.
+const dashed_names = [_][]const u8{
+    "animate-delay",       "animate-duration",  "animate-iteration",  "auto-cols",           "auto-rows",        "backdrop-blur",
+    "backdrop-brightness", "backdrop-contrast", "backdrop-grayscale", "backdrop-hue-rotate", "backdrop-invert",  "backdrop-opacity",
+    "backdrop-saturate",   "backdrop-sepia",    "bg-blend",           "border-b",            "border-e",         "border-l",
+    "border-opacity",      "border-r",          "border-s",           "border-spacing",      "border-spacing-x", "border-spacing-y",
+    "border-t",            "border-x",          "border-y",           "col-end",             "col-span",         "col-start",
+    "column-gap",          "column-rule",       "divide-x",           "divide-y",            "drop-shadow",      "flex-grow",
+    "flex-shrink",         "font-stretch",      "gap-x",              "gap-y",               "grid-cols",        "grid-flow",
+    "grid-rows",           "hue-rotate",        "inset-x",            "inset-y",             "justify-self",     "line-clamp",
+    "list-image",          "mask-clip",         "mask-composite",     "mask-image",          "mask-mode",        "mask-origin",
+    "mask-position",       "mask-repeat",       "mask-size",          "mask-type",           "max-h",            "max-w",
+    "min-h",               "min-w",             "mix-blend",          "outline-offset",      "overflow-x",       "overflow-y",
+    "perspective-origin",  "ring-offset",       "ring-opacity",       "rotate-x",            "rotate-y",         "rotate-z",
+    "rounded-b",           "rounded-bl",        "rounded-br",         "rounded-e",           "rounded-ee",       "rounded-es",
+    "rounded-l",           "rounded-r",         "rounded-s",          "rounded-se",          "rounded-ss",       "rounded-t",
+    "rounded-tl",          "rounded-tr",        "row-end",            "row-span",            "row-start",        "scale-x",
+    "scale-y",             "scale-z",           "scroll-m",           "scroll-mb",           "scroll-ml",        "scroll-mr",
+    "scroll-mt",           "scroll-mx",         "scroll-my",          "scroll-p",            "scroll-pb",        "scroll-pl",
+    "scroll-pr",           "scroll-pt",         "scroll-px",          "scroll-py",           "skew-x",           "skew-y",
+    "space-x",             "space-y",           "stroke-dasharray",   "stroke-dashoffset",   "text-emphasis",    "text-emphasis-color",
+    "text-shadow",         "translate-x",       "translate-y",        "translate-z",         "underline-offset", "word-spacing",
+};
+
+const type_hints = [_][]const u8{
+    "color",         "length",        "size",  "bg-size", "url",  "number", "percentage", "position",    "line-width",
+    "absolute-size", "relative-size", "image", "angle",   "time", "flex",   "string",     "family-name",
+};
+
+/// Everything the result does not borrow from `raw` is allocated in `arena`.
+pub fn parse(arena: Allocator, raw: []const u8) Error!ParsedClass {
+    var important = false;
+    var clean = raw;
+    if (std.mem.startsWith(u8, clean, "!")) {
+        important = true;
+        clean = clean[1..];
+    }
+    const segments = try splitTopLevel(arena, clean, ':');
+    var token = segments[segments.len - 1];
+    if (token.len > 1 and token[0] == '!') {
+        important = true;
+        token = token[1..];
+    }
+    if (token.len > 1 and token[token.len - 1] == '!') {
+        important = true;
+        token = token[0 .. token.len - 1];
+    }
+
+    var parsed: ParsedClass = .{
+        .raw = raw,
+        .base = token,
+        .variants = segments[0 .. segments.len - 1],
+        .utility = token,
+        .important = important,
+    };
+    if (try parseArbitraryProperty(arena, &parsed, token)) return parsed;
+    if (try parseArbitraryValue(arena, &parsed, token)) return parsed;
+    if (contains(&whole_names, token)) return parsed;
+
+    const negative = std.mem.startsWith(u8, token, "-");
+    const positive = if (negative) token[1..] else token;
+    const name, const value = splitName(positive) orelse {
+        parsed.utility = positive;
+        return parsed;
+    };
+    parsed.utility = name;
+    parsed.value = if (negative) try std.fmt.allocPrint(arena, "-{s}", .{value}) else value;
+    return parsed;
+}
+
+/// `[mask-type:luminance]`
+fn parseArbitraryProperty(arena: Allocator, parsed: *ParsedClass, token: []const u8) Error!bool {
+    const inner = bracketed(token) orelse return false;
+    const property, const value = std.mem.cutScalar(u8, inner, ':') orelse return false;
+    if (!isName(property) or value.len == 0) return false;
+    parsed.utility = property;
+    parsed.value = try decodeArbitrary(arena, value);
+    parsed.arbitrary = true;
+    return true;
+}
+
+/// `w-[10px]`, `-top-[3px]`, `text-[color:red]`, `bg-[#fff]/50`, `bg-[#fff]/[0.5]`
+fn parseArbitraryValue(arena: Allocator, parsed: *ParsedClass, token: []const u8) Error!bool {
+    const negative = std.mem.startsWith(u8, token, "-");
+    const open = std.mem.findPos(u8, token, @intFromBool(negative), "-[") orelse return false;
+    const name = token[@intFromBool(negative)..open];
+    if (!isName(name)) return false;
+    const rest = token[open + 1 ..];
+
+    var close = rest.len;
+    var modifier: ?[]const u8 = null;
+    if (contains(&tables.opacity_utilities, name)) {
+        const pieces = try splitTopLevel(arena, rest, '/');
+        if (pieces.len == 2 and pieces[1].len > 0) {
+            close = pieces[0].len;
+            modifier = pieces[1];
+        }
+    }
+    const inner = bracketed(rest[0..close]) orelse return false;
+    var value = try decodeArbitrary(arena, inner);
+    if (std.mem.cutScalar(u8, value, ':')) |hinted| {
+        for (type_hints) |hint| {
+            if (std.ascii.eqlIgnoreCase(hint, hinted[0])) {
+                parsed.type_hint = hint;
+                value = hinted[1];
+                break;
+            }
+        }
+    }
+    if (negative) value = try numbers.negate(arena, value);
+    if (modifier) |text| {
+        const fraction = bracketed(text);
+        parsed.modifier_arbitrary = fraction != null;
+        value = try std.fmt.allocPrint(arena, "{s}/{s}", .{ value, fraction orelse text });
+    }
+    parsed.utility = name;
+    parsed.value = value;
+    parsed.arbitrary = true;
+    return true;
+}
+
+fn splitName(token: []const u8) ?struct { []const u8, []const u8 } {
+    var longest: usize = 0;
+    for (dashed_names) |name| {
+        if (name.len > longest and token.len > name.len + 1 and token[name.len] == '-' and std.mem.startsWith(u8, token, name))
+            longest = name.len;
+    }
+    if (longest > 0) return .{ token[0..longest], token[longest + 1 ..] };
+    const dash = std.mem.findScalar(u8, token, '-') orelse return null;
+    if (dash == 0 or dash + 1 == token.len) return null;
+    for (token[0..dash]) |c| if (!std.ascii.isLower(c)) return null;
+    return .{ token[0..dash], token[dash + 1 ..] };
+}
+
+fn contains(names: []const []const u8, name: []const u8) bool {
+    for (names) |candidate| if (std.mem.eql(u8, candidate, name)) return true;
+    return false;
+}
+
+fn isName(text: []const u8) bool {
+    if (text.len == 0) return false;
+    for (text) |c| if (!std.ascii.isLower(c) and c != '-') return false;
+    return true;
+}
+
+/// The inside of `[...]`, unless it is empty or the brackets are not a pair.
+pub fn bracketed(text: []const u8) ?[]const u8 {
+    if (text.len < 3 or text[0] != '[' or text[text.len - 1] != ']') return null;
+    var depth: usize = 0;
+    for (text, 0..) |c, i| switch (c) {
+        '[' => depth += 1,
+        ']' => {
+            depth -= 1;
+            if (depth == 0 and i + 1 < text.len) return null;
+        },
+        else => {},
+    };
+    return text[1 .. text.len - 1];
+}
+
+/// Split at every `separator` outside square brackets. Always returns at least
+/// one piece.
+pub fn splitTopLevel(arena: Allocator, text: []const u8, separator: u8) Error![]const []const u8 {
+    var pieces: std.ArrayList([]const u8) = .empty;
+    var depth: usize = 0;
+    var start: usize = 0;
+    for (text, 0..) |c, i| {
+        if (c == '[') {
+            depth += 1;
+        } else if (c == ']') {
+            depth -|= 1;
+        } else if (c == separator and depth == 0) {
+            try pieces.append(arena, text[start..i]);
+            start = i + 1;
+        }
+    }
+    try pieces.append(arena, text[start..]);
+    return pieces.items;
+}
+
+/// Turn the inside of brackets into CSS: `_` is a space (`\_` an underscore)
+/// except inside `url()`, and math operators get the spaces CSS requires.
+pub fn decodeArbitrary(arena: Allocator, text: []const u8) Error![]const u8 {
+    if (std.mem.findScalar(u8, text, '_') == null) return spaceMathOperators(arena, text);
+    var out: std.ArrayList(u8) = .empty;
+    try out.ensureTotalCapacity(arena, text.len);
+    var i: usize = 0;
+    while (i < text.len) {
+        const rest = text[i..];
+        if (std.mem.startsWith(u8, rest, "\\_")) {
+            out.appendAssumeCapacity('_');
+            i += 2;
+        } else if (std.mem.startsWith(u8, rest, "url(")) {
+            var end: usize = 4;
+            var depth: usize = 1;
+            while (end < rest.len and depth > 0) : (end += 1) {
+                if (rest[end] == '(') depth += 1 else if (rest[end] == ')') depth -= 1;
+            }
+            out.appendSliceAssumeCapacity(rest[0..end]);
+            i += end;
+        } else {
+            out.appendAssumeCapacity(if (text[i] == '_') ' ' else text[i]);
+            i += 1;
+        }
+    }
+    return spaceMathOperators(arena, out.items);
+}
+
+fn isOperator(c: u8) bool {
+    return c == '+' or c == '-' or c == '*' or c == '/';
+}
+
+/// `calc(100%-1rem)` is invalid CSS; `calc(100% - 1rem)` is what was meant.
+fn spaceMathOperators(arena: Allocator, text: []const u8) Error![]const u8 {
+    const has_math = for (tables.math_functions) |name| {
+        var from: usize = 0;
+        while (std.mem.findPos(u8, text, from, name)) |at| : (from = at + 1) {
+            if (at + name.len < text.len and text[at + name.len] == '(') break;
+        } else continue;
+        break true;
+    } else false;
+    if (!has_math) return text;
+
+    var out: std.ArrayList(u8) = .empty;
+    // Whether each open parenthesis belongs to a math function.
+    var in_math: std.ArrayList(bool) = .empty;
+    // End of the number, with its unit, being read; and of the one before.
+    var number_end: ?usize = null;
+    var last_number_end: ?usize = null;
+    for (text, 0..) |c, i| {
+        if (std.ascii.isDigit(c) or (number_end != null and (c == '%' or std.ascii.isAlphabetic(c)))) {
+            number_end = i;
+        } else {
+            last_number_end = number_end;
+            number_end = null;
+        }
+        const formatting = in_math.items.len > 0 and in_math.items[in_math.items.len - 1];
+        switch (c) {
+            '(' => {
+                try out.append(arena, c);
+                var start = i;
+                while (start > 0 and (std.ascii.isDigit(text[start - 1]) or std.ascii.isLower(text[start - 1]))) start -= 1;
+                const name = text[start..i];
+                try in_math.append(arena, contains(&tables.math_functions, name) or (formatting and name.len == 0));
+            },
+            ')' => {
+                try out.append(arena, c);
+                _ = in_math.pop();
+            },
+            ',' => try out.appendSlice(arena, if (formatting) ", " else ","),
+            ' ' => if (!formatting or !std.mem.endsWith(u8, out.items, " ")) try out.append(arena, c),
+            '+', '-', '*', '/' => {
+                if (!formatting) {
+                    try out.append(arena, c);
+                    continue;
+                }
+                const written = std.mem.trimEnd(u8, out.items, " ");
+                const previous = if (written.len > 0) written[written.len - 1] else 0;
+                const next = if (i + 1 < text.len) text[i + 1] else 0;
+                const exponent = (previous == 'e' or previous == 'E') and written.len > 1 and std.ascii.isDigit(written[written.len - 2]);
+                if (exponent or isOperator(previous) or previous == '(' or previous == ',') {
+                    // A sign, not an operator.
+                    try out.append(arena, c);
+                } else if (i > 0 and text[i - 1] == ' ') {
+                    try out.appendSlice(arena, &.{ c, ' ' });
+                } else if (std.ascii.isDigit(previous) or std.ascii.isDigit(next) or previous == ')' or next == '(' or
+                    isOperator(next) or (last_number_end != null and last_number_end.? + 1 == i))
+                {
+                    try out.appendSlice(arena, &.{ ' ', c, ' ' });
+                } else {
+                    // Part of a name, as in `var(--a-b)`.
+                    try out.append(arena, c);
+                }
+            },
+            else => try out.append(arena, c),
+        }
+    }
+    return out.items;
+}
+
+test "parse" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const Case = struct { []const u8, []const u8, ?[]const u8 };
+    for ([_]Case{
+        .{ "flex", "flex", null },
+        .{ "flex-col", "flex-col", null },
+        .{ "p-4", "p", "4" },
+        .{ "-mt-4", "mt", "-4" },
+        .{ "bg-red-500/50", "bg", "red-500/50" },
+        .{ "border-spacing-x-4", "border-spacing-x", "4" },
+        .{ "w-1/2", "w", "1/2" },
+        .{ "w-[calc(100%-1rem)]", "w", "calc(100% - 1rem)" },
+        .{ "-top-[var(--x)]", "top", "calc(var(--x) * -1)" },
+        .{ "bg-[rgb(1_2_3)]/50", "bg", "rgb(1 2 3)/50" },
+        .{ "[mask-type:luminance]", "mask-type", "luminance" },
+        .{ "bg-[url(/a_b.png)]", "bg", "url(/a_b.png)" },
+        .{ "bg-", "bg-", null },
+        .{ "", "", null },
+    }) |case| {
+        const parsed = try parse(arena.allocator(), case[0]);
+        try std.testing.expectEqualStrings(case[1], parsed.utility);
+        if (case[2]) |value| try std.testing.expectEqualStrings(value, parsed.value.?) else try std.testing.expectEqual(null, parsed.value);
+    }
+}
+
+test "variants and importance" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    for ([_][]const u8{ "!md:[&:hover]:p-4", "md:[&:hover]:!p-4", "md:[&:hover]:p-4!" }) |class| {
+        const parsed = try parse(arena.allocator(), class);
+        try std.testing.expect(parsed.important);
+        try std.testing.expectEqualStrings("p-4", parsed.base);
+        try std.testing.expectEqual(2, parsed.variants.len);
+        try std.testing.expectEqualStrings("[&:hover]", parsed.variants[1]);
+    }
+}
+
+test "type hints and modifiers" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const hinted = try parse(arena.allocator(), "text-[color:var(--x)]");
+    try std.testing.expectEqualStrings("color", hinted.type_hint.?);
+    try std.testing.expectEqualStrings("var(--x)", hinted.value.?);
+    try std.testing.expect((try parse(arena.allocator(), "bg-[#fff]/[0.5]")).modifier_arbitrary);
+}
+
+test bracketed {
+    try std.testing.expectEqualStrings("a[b]", bracketed("[a[b]]").?);
+    try std.testing.expectEqual(null, bracketed("[a]/[b]"));
+    try std.testing.expectEqual(null, bracketed("[]"));
+}
+
+test "odd class names" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    for ([_][]const u8{ "", "-", "!", "!!", "-[", "-[]", "[", "]", ":", "::", "a:", ":a", "[:]", "w-[", "w-]", "--", "-[a]/[b]", "a-[b:]", "/", "a/" }) |name| {
+        _ = try parse(arena.allocator(), name);
+    }
+}
