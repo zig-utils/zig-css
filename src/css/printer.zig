@@ -39,7 +39,7 @@ pub fn format(gpa: Allocator, source: []const u8) Error![]u8 {
 fn reprint(gpa: Allocator, source: []const u8, parseFn: *const fn (Allocator, []const u8) Error!*Node, options: Options) Error![]u8 {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
-    const root = try parseFn(arena.allocator(), source);
+    const root = try parseFn(arena.allocator(), try tokenizer.complete(arena.allocator(), source));
     return print(gpa, root, options);
 }
 
@@ -475,6 +475,8 @@ test "selectors keep their meaning" {
 test "broken input is kept" {
     try expectMinified("a{b;c:d", "a{b;c:d}");
     try expectMinified("}a{b:c}", "a{b:c}");
+    try expectMinified("a{content:'x", "a{content:'x'}");
+    try expectMinified("a{b:url(x", "a{b:url(x)}");
     try expectMinified("?!{a:b}", "?!{a:b}");
 }
 

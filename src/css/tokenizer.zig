@@ -43,6 +43,57 @@ pub const Token = struct {
     }
 };
 
+/// `source` with everything closed that is still open where it ends, the way
+/// a browser reads it. Text can then follow it without becoming part of it.
+pub fn complete(arena: std.mem.Allocator, source: []const u8) std.mem.Allocator.Error![]const u8 {
+    var open: std.ArrayList(u8) = .empty;
+    var lexer: Tokenizer = .{ .source = source };
+    var last: Token = .{ .kind = .eof, .start = 0, .end = 0 };
+    while (true) {
+        const token = lexer.next();
+        if (token.kind == .eof) break;
+        last = token;
+        const closer: u8 = if (open.items.len > 0) open.items[open.items.len - 1] else 0;
+        const in_value = closer == ')' or closer == ']';
+        switch (token.kind) {
+            .function, .left_paren => try open.append(arena, ')'),
+            .left_square => try open.append(arena, ']'),
+            // In parentheses, braces are like any other character.
+            .left_curly => if (!in_value) try open.append(arena, '}'),
+            .right_paren, .right_square => if (in_value) {
+                _ = open.pop();
+            },
+            .right_curly => if (closer == '}') {
+                _ = open.pop();
+            },
+            else => {},
+        }
+    }
+    const text = last.slice(source);
+    const escaping = endsInBackslash(text);
+    const ending: []const u8 = switch (last.kind) {
+        .comment => if (text.len >= 4 and std.mem.endsWith(u8, text, "*/")) "" else "*/",
+        .string => if (text.len >= 2 and text[text.len - 1] == text[0] and !endsInBackslash(text[0 .. text.len - 1])) "" else text[0..1],
+        .url => if (std.mem.endsWith(u8, text, ")") and !endsInBackslash(text[0 .. text.len - 1])) "" else if (escaping) replacement ++ ")" else ")",
+        .bad_url => if (std.mem.endsWith(u8, text, ")")) "" else ")",
+        else => if (escaping) replacement else "",
+    };
+    if (ending.len == 0 and open.items.len == 0) return source;
+    // An escaped end of file is nothing in a string.
+    const end = source.len - @intFromBool(last.kind == .string and ending.len > 0 and escaping);
+    std.mem.reverse(u8, open.items);
+    return std.mem.concat(arena, u8, &.{ source[0..end], ending, open.items });
+}
+
+/// U+FFFD, which an escaped end of file stands for.
+const replacement = "\u{FFFD}";
+
+/// Whether `text` ends in a backslash that is not itself escaped.
+fn endsInBackslash(text: []const u8) bool {
+    const slashes = text.len - std.mem.trimEnd(u8, text, "\\").len;
+    return slashes % 2 == 1;
+}
+
 pub const Tokenizer = struct {
     source: []const u8,
     index: usize = 0,
@@ -249,4 +300,22 @@ test "tokens" {
     try expectKinds(".\\32 xl\\:p-4 #a \"\\\"\" /**/", &.{ .delim, .ident, .whitespace, .hash, .whitespace, .string, .whitespace, .comment });
     try expectKinds("'a", &.{.string});
     try expectKinds("/* a", &.{.comment});
+}
+
+test complete {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    for ([_][2][]const u8{
+        .{ "a{b:c}", "a{b:c}" },
+        .{ "a{b:c", "a{b:c}" },
+        .{ "a{'x", "a{'x'}" },
+        .{ "a{'x\\", "a{'x'}" },
+        .{ "a{'x\\'", "a{'x\\''}" },
+        .{ "a{b:url(x", "a{b:url(x)}" },
+        .{ "a{b:f([1", "a{b:f([1])}" },
+        .{ "a{(}", "a{(})}" },
+        .{ "a{b\\", "a{b\\\u{FFFD}}" },
+        .{ "/* x", "/* x*/" },
+        .{ "'x'", "'x'" },
+    }) |case| try std.testing.expectEqualStrings(case[1], try complete(arena.allocator(), case[0]));
 }
