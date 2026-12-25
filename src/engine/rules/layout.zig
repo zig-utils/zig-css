@@ -115,7 +115,7 @@ const column_widths: StringMap = .initComptime(.{
 pub fn columns(ctx: *Context) Error!bool {
     const text = ctx.value() orelse return false;
     if (ctx.is("columns")) {
-        if (std.mem.eql(u8, text, "auto") or (numbers.isInteger(text) and !std.mem.eql(u8, text, "0"))) return ctx.emit("columns", text);
+        if (std.mem.eql(u8, text, "auto") or numbers.isCount(text)) return ctx.emit("columns", text);
         return ctx.maybe("columns", column_widths.get(text) orelse ctx.theme.spacing.get(text) orelse ctx.arbitrary());
     }
     if (ctx.is("column-gap")) return ctx.maybe("column-gap", try ctx.spacing(text));
@@ -203,7 +203,7 @@ pub fn grid(ctx: *Context) Error!bool {
     if (ctx.is("auto-rows")) return ctx.maybe("grid-auto-rows", tables.grid_auto.get(text) orelse ctx.arbitrary());
     inline for (.{ .{ "grid-cols", "grid-template-columns" }, .{ "grid-rows", "grid-template-rows" } }) |track| {
         if (ctx.is(track[0])) {
-            if (numbers.isInteger(text)) return ctx.emitFormat(track[1], "repeat({s}, minmax(0, 1fr))", .{text});
+            if (numbers.isCount(text)) return ctx.emitFormat(track[1], "repeat({s}, minmax(0, 1fr))", .{text});
             return (ctx.class.arbitrary or context.oneOf(text, &.{ "none", "subgrid" })) and try ctx.emit(track[1], text);
         }
     }
@@ -220,13 +220,14 @@ pub fn grid(ctx: *Context) Error!bool {
 }
 
 fn isGridLine(ctx: *const Context, text: []const u8) bool {
-    return ctx.class.arbitrary or std.mem.eql(u8, text, "auto") or numbers.isSignedInteger(text);
+    // There is no line 0.
+    return ctx.class.arbitrary or std.mem.eql(u8, text, "auto") or numbers.isCount(std.mem.cutPrefix(u8, text, "-") orelse text);
 }
 
 fn gridSpan(ctx: *Context, property: []const u8, text: []const u8) Error!bool {
     if (std.mem.eql(u8, text, "full")) return ctx.emit(property, "1 / -1");
     if (std.mem.eql(u8, text, "auto")) return ctx.emit(property, "auto");
-    return (ctx.class.arbitrary or numbers.isInteger(text)) and try ctx.emitFormat(property, "span {s} / span {s}", .{ text, text });
+    return (ctx.class.arbitrary or numbers.isCount(text)) and try ctx.emitFormat(property, "span {s} / span {s}", .{ text, text });
 }
 
 const container_widths: StringMap = .initComptime(.{ .{ "full", "100%" }, .{ "prose", "65ch" }, .{ "3xl", "1920px" } });

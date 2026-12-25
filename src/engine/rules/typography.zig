@@ -164,7 +164,7 @@ pub fn lineClamp(ctx: *Context) Error!bool {
     if (!ctx.is("line-clamp")) return false;
     const text = ctx.value() orelse return false;
     const none = std.mem.eql(u8, text, "none");
-    if (!none and !ctx.class.arbitrary and !numbers.isInteger(text)) return false;
+    if (!none and !ctx.class.arbitrary and !numbers.isCount(text)) return false;
     try ctx.put("overflow", if (none) "visible" else "hidden");
     try ctx.put("display", if (none) "block" else "-webkit-box");
     try ctx.put("-webkit-box-orient", if (none) "horizontal" else "vertical");

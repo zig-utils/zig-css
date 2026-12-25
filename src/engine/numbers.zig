@@ -10,6 +10,11 @@ pub fn isInteger(text: []const u8) bool {
     return true;
 }
 
+/// `12`, but not `0`: how many of something there are, or which one it is.
+pub fn isCount(text: []const u8) bool {
+    return isInteger(text) and std.mem.findNone(u8, text, "0") != null;
+}
+
 /// `12` or `-12`
 pub fn isSignedInteger(text: []const u8) bool {
     return isInteger(if (std.mem.startsWith(u8, text, "-")) text[1..] else text);
@@ -104,6 +109,8 @@ test "recognises numbers" {
     try std.testing.expect(!isDecimal("12."));
     try std.testing.expect(!isDecimal(".5"));
     try std.testing.expect(isSignedDecimal("-3"));
+    try std.testing.expect(isCount("10"));
+    try std.testing.expect(!isCount("0"));
     try std.testing.expect(isPercentage("50%"));
     try std.testing.expect(!isPercentage("%"));
     try std.testing.expect(hasUnit("90deg", &.{ "deg", "rad" }));
