@@ -69,6 +69,8 @@ pub fn transform(ctx: *Context) Error!bool {
             .rotate, .skew => try angleArgument(ctx, text),
             .scale => try scaleArgument(ctx, text),
         } orelse return false;
+        // Depth has no size that a percentage could be of.
+        if (found.kind == .translate and found.function != null and std.mem.endsWith(u8, argument, "%")) return false;
         try ctx.put(variable, if (found.function) |function| try ctx.print("{s}({s})", .{ function, argument }) else argument);
     }
     return ctx.emit("transform", transform_2d);
