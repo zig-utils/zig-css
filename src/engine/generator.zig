@@ -189,7 +189,7 @@ pub const Generator = struct {
         var applied: variants.Applied = .{
             .arena = arena,
             .config = self.config,
-            .selector = as orelse try classSelector(arena, parsed.raw),
+            .host = as orelse try classSelector(arena, parsed.raw),
         };
         for (parsed.variants) |variant| if (!try applied.apply(variant)) return;
 
@@ -198,9 +198,8 @@ pub const Generator = struct {
         if (parsed.important) for (declarations) |*declaration| {
             declaration.value = try std.fmt.allocPrint(arena, "{s} !important", .{declaration.value});
         };
-        var selector = try applied.finish();
-        if (style.pseudo_element) |pseudo| selector = try std.mem.concat(arena, u8, &.{ selector, pseudo });
-        if (style.child_selector) |child| selector = try std.mem.concat(arena, u8, &.{ selector, " ", child });
+        const children = style.child_selector orelse "";
+        var selector = try applied.finish(try std.mem.concat(arena, u8, &.{ style.pseudo_element orelse "", if (children.len > 0) " " else "", children }));
         // `:where()` cannot hold a pseudo-element.
         if (style.defaults and std.mem.find(u8, selector, "::") == null)
             selector = try std.fmt.allocPrint(arena, ":where({s})", .{selector});
@@ -524,7 +523,8 @@ const Order = struct {
                 } else if (widthAfter(condition, "(max-width: ")) |width| {
                     order.narrow(.max_width, -width);
                 } else if (widthAfter(condition, "(width >= ")) |width| {
-                    order.narrow(.container_from, width);
+                    const below = std.mem.find(u8, condition, "not (") != null;
+                    order.narrow(if (below) .container_below else .container_from, if (below) -width else width);
                 } else if (widthAfter(condition, "(width < ")) |width| {
                     order.narrow(.container_below, -width);
                 } else order.conditional = true;

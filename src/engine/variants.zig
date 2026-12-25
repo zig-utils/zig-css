@@ -17,8 +17,14 @@ const eql = std.mem.eql;
 pub const Applied = struct {
     arena: Allocator,
     config: *const Config,
-    /// The element the utility styles.
-    selector: []const u8,
+    /// The element that has the class.
+    host: []const u8,
+    /// What the utility styles, with `host_mark` where the host goes. An
+    /// arbitrary variant such as `[&_a,&_p]` makes it several selectors, and
+    /// what follows applies to each.
+    selectors: []const []const u8 = &.{host_mark},
+    /// Further conditions on the host.
+    conditions: []const u8 = "",
     theme: []const u8 = "",
     ancestors: []const u8 = "",
     sibling: []const u8 = "",
@@ -28,11 +34,14 @@ pub const Applied = struct {
     other: std.ArrayList([]const u8) = .empty,
     starting_style: bool = false,
 
+    /// Cannot be part of a class name.
+    const host_mark = "\x00";
+
     pub fn apply(self: *Applied, variant: []const u8) Error!bool {
         const arena = self.arena;
         if (parser.bracketed(variant)) |inner| return self.applyArbitrary(try spaced(arena, inner));
         if (startsWith(u8, variant, "@")) {
-            try self.containers.append(arena, try self.containerQuery(variant[1..]) orelse return false);
+            try self.containers.append(arena, try self.containerQuery(variant[1..], false) orelse return false);
             return true;
         }
         if (try self.breakpoint(variant)) |condition| {
@@ -60,8 +69,7 @@ pub const Applied = struct {
                     },
                     .in => {
                         const condition = try elementCondition(arena, rest, "*") orelse return false;
-                        self.ancestors = try std.fmt.allocPrint(arena, "{s}:where({s}) ", .{ self.ancestors, condition });
-                        return true;
+                        return self.applyAncestor(try std.fmt.allocPrint(arena, ":where({s})", .{condition}));
                     },
                     .group, .peer => return self.applyMarker(family == .peer, rest, named),
                 }
@@ -72,9 +80,13 @@ pub const Applied = struct {
         if (eql(u8, variant, "**")) return self.wrap(":is({s} *)");
         if (eql(u8, variant, "rtl") or eql(u8, variant, "ltr")) {
             const direction = try std.fmt.allocPrint(arena, ":is([dir=\"{0s}\"], [dir=\"{0s}\"] *)", .{variant});
-            // Nothing may follow a pseudo-element.
-            const at = std.mem.find(u8, self.selector, "::") orelse self.selector.len;
-            self.selector = try std.mem.concat(arena, u8, &.{ self.selector[0..at], direction, self.selector[at..] });
+            const selectors = try arena.dupe([]const u8, self.selectors);
+            for (selectors) |*selector| {
+                // Nothing may follow a pseudo-element.
+                const at = std.mem.find(u8, selector.*, "::") orelse selector.len;
+                selector.* = try std.mem.concat(arena, u8, &.{ selector.*[0..at], direction, selector.*[at..] });
+            }
+            self.selectors = selectors;
             return true;
         }
         if (eql(u8, variant, "dark") or eql(u8, variant, "light")) {
@@ -94,25 +106,34 @@ pub const Applied = struct {
         return true;
     }
 
-    /// The complete selector.
-    pub fn finish(self: *const Applied) Error![]const u8 {
-        return std.mem.concat(self.arena, u8, &.{ self.theme, self.ancestors, self.sibling, self.selector });
+    /// The complete selector. `suffix` goes after everything else, as the
+    /// children of `space-x-4` do.
+    pub fn finish(self: *const Applied, suffix: []const u8) Error![]const u8 {
+        const arena = self.arena;
+        const host = try std.mem.concat(arena, u8, &.{ self.host, self.conditions });
+        var out: std.ArrayList(u8) = .empty;
+        for (self.selectors, 0..) |selector, i| {
+            const whole = try std.mem.replaceOwned(u8, arena, selector, host_mark, host);
+            try out.print(arena, "{s}{s}{s}{s}{s}{s}", .{ if (i > 0) ", " else "", self.theme, self.ancestors, self.sibling, whole, suffix });
+        }
+        return out.items;
     }
 
     /// The at-rules around the rule, outermost first.
     pub fn atRules(self: *const Applied) Error![]const []const u8 {
         const arena = self.arena;
         var rules: std.ArrayList([]const u8) = .empty;
-        if (self.media.items.len > 0) {
-            // A media type has to come before the features it is combined with.
-            const conditions = try arena.dupe([]const u8, self.media.items);
-            std.mem.sort([]const u8, conditions, {}, struct {
-                fn lessThan(_: void, a: []const u8, b: []const u8) bool {
-                    return a[0] != '(' and b[0] == '(';
-                }
-            }.lessThan);
-            try rules.append(arena, try std.fmt.allocPrint(arena, "@media {s}", .{try std.mem.join(arena, " and ", conditions)}));
+        // A media type has to come before the features it is combined with.
+        var types: std.ArrayList([]const u8) = .empty;
+        var features: std.ArrayList([]const u8) = .empty;
+        var separate: std.ArrayList([]const u8) = .empty;
+        for (self.media.items) |condition| {
+            const list = if (!canCombine(condition)) &separate else if (condition[0] == '(') &features else if (types.items.len == 0) &types else &separate;
+            try list.append(arena, condition);
         }
+        try types.appendSlice(arena, features.items);
+        if (types.items.len > 0) try rules.append(arena, try std.fmt.allocPrint(arena, "@media {s}", .{try std.mem.join(arena, " and ", types.items)}));
+        for (separate.items) |condition| try rules.append(arena, try std.fmt.allocPrint(arena, "@media {s}", .{condition}));
         try rules.appendSlice(arena, self.supports.items);
         try rules.appendSlice(arena, self.containers.items);
         try rules.appendSlice(arena, self.other.items);
@@ -121,12 +142,28 @@ pub const Applied = struct {
     }
 
     fn append(self: *Applied, suffix: ?[]const u8) Error!bool {
-        self.selector = try std.mem.concat(self.arena, u8, &.{ self.selector, suffix orelse return false });
+        const present = suffix orelse return false;
+        const selectors = try self.arena.dupe([]const u8, self.selectors);
+        for (selectors) |*selector| selector.* = try std.mem.concat(self.arena, u8, &.{ selector.*, present });
+        self.selectors = selectors;
         return true;
     }
 
     fn wrap(self: *Applied, comptime format: []const u8) Error!bool {
-        self.selector = try std.fmt.allocPrint(self.arena, format, .{self.selector});
+        const selectors = try self.arena.dupe([]const u8, self.selectors);
+        for (selectors) |*selector| selector.* = try std.fmt.allocPrint(self.arena, format, .{selector.*});
+        self.selectors = selectors;
+        return true;
+    }
+
+    /// Require `ancestor` around the host. The first one goes in front; which
+    /// of several is inside the other is unknown, so the rest are conditions.
+    fn applyAncestor(self: *Applied, ancestor: []const u8) Error!bool {
+        if (self.ancestors.len == 0) {
+            self.ancestors = try std.fmt.allocPrint(self.arena, "{s} ", .{ancestor});
+        } else {
+            self.conditions = try std.fmt.allocPrint(self.arena, "{s}:is({s} *)", .{ self.conditions, ancestor });
+        }
         return true;
     }
 
@@ -147,8 +184,14 @@ pub const Applied = struct {
             }
             return true;
         }
-        if (std.mem.findScalar(u8, inner, '&') == null) return false;
-        self.selector = try std.mem.replaceOwned(u8, self.arena, inner, "&", self.selector);
+        var selectors: std.ArrayList([]const u8) = .empty;
+        for (try parser.splitTopLevel(self.arena, inner, ',')) |part| {
+            const pattern = std.mem.trim(u8, part, " ");
+            // It would style something that has nothing to do with the class.
+            if (std.mem.findScalar(u8, pattern, '&') == null) return false;
+            for (self.selectors) |selector| try selectors.append(self.arena, try std.mem.replaceOwned(u8, self.arena, pattern, "&", selector));
+        }
+        self.selectors = selectors.items;
         return true;
     }
 
@@ -163,16 +206,22 @@ pub const Applied = struct {
             try std.fmt.allocPrint(arena, ".{s}{s}", .{ marker, condition })
         else
             try std.fmt.allocPrint(arena, ".{s}\\/{s}{s}", .{ marker, try escape(arena, name), condition });
-        if (peer) {
+        if (!peer) return self.applyAncestor(class);
+        if (self.sibling.len == 0) {
             self.sibling = try std.fmt.allocPrint(arena, "{s} ~ ", .{class});
         } else {
-            self.ancestors = try std.fmt.allocPrint(arena, "{s}{s} ", .{ self.ancestors, class });
+            self.conditions = try std.fmt.allocPrint(arena, "{s}:is({s} ~ *)", .{ self.conditions, class });
         }
         return true;
     }
 
     fn applyNegation(self: *Applied, token: []const u8) Error!bool {
         const arena = self.arena;
+        if (parser.bracketed(token)) |inner| if (startsWith(u8, inner, "@")) return self.applyArbitraryNegation(try spaced(arena, inner));
+        if (startsWith(u8, token, "@")) {
+            try self.containers.append(arena, try self.containerQuery(token[1..], true) orelse return false);
+            return true;
+        }
         if (self.config.dark_mode == .class and (eql(u8, token, "dark") or eql(u8, token, "light"))) {
             const class = if (eql(u8, token, "dark")) self.config.dark_class else token;
             return self.append(try std.fmt.allocPrint(arena, ":not(.{s} *)", .{try escape(arena, class)}));
@@ -182,13 +231,34 @@ pub const Applied = struct {
             try self.supports.append(arena, try std.fmt.allocPrint(arena, "@supports not {s}", .{try supportsCondition(arena, rest) orelse return false}));
             return true;
         }
+        if (try self.breakpoint(token)) |condition| {
+            const negated = std.mem.cutPrefix(u8, condition, not_all) orelse try std.fmt.allocPrint(arena, "not {s}", .{condition});
+            try self.media.append(arena, negated);
+            return true;
+        }
         const condition = fixedMedia(token) orelse
-            try self.minWidth(token) orelse
             (if (self.config.dark_mode == .media and (eql(u8, token, "dark") or eql(u8, token, "light")))
                 try std.fmt.allocPrint(arena, "(prefers-color-scheme: {s})", .{token})
             else
                 return false);
         try self.media.append(arena, try std.fmt.allocPrint(arena, "not {s}", .{condition}));
+        return true;
+    }
+
+    /// `not-[@media(hover:hover)]` and `not-[@supports(display:grid)]`.
+    fn applyArbitraryNegation(self: *Applied, inner: []const u8) Error!bool {
+        if (std.mem.findAny(u8, inner, "{}") != null) return false;
+        const media = std.mem.cutPrefix(u8, inner, "@media");
+        const condition = std.mem.trim(u8, media orelse std.mem.cutPrefix(u8, inner, "@supports") orelse return false, " ");
+        // The opposite of a list, or of what is negated already, is not one word away.
+        if (condition.len == 0 or !canCombine(condition)) return false;
+        const several = condition[0] == '(' and std.mem.find(u8, condition, " and ") != null;
+        const negated = try std.fmt.allocPrint(self.arena, "not {s}{s}{s}", .{ if (several) "(" else "", condition, if (several) ")" else "" });
+        if (media != null) {
+            try self.media.append(self.arena, negated);
+        } else {
+            try self.supports.append(self.arena, try std.fmt.allocPrint(self.arena, "@supports {s}", .{negated}));
+        }
         return true;
     }
 
@@ -214,11 +284,11 @@ pub const Applied = struct {
         if (std.mem.cutSuffix(u8, width, "px")) |text| if (numbers.parseWhole(text)) |px| {
             return try std.fmt.allocPrint(self.arena, "(max-width: {s}px)", .{try numbers.printRounded(self.arena, px - 0.02)});
         };
-        return try std.fmt.allocPrint(self.arena, "not all and (min-width: {s})", .{width});
+        return try std.fmt.allocPrint(self.arena, not_all ++ "(min-width: {s})", .{width});
     }
 
     /// `md`, `max-md`, `[300px]`, each optionally with a `/name`.
-    fn containerQuery(self: *const Applied, token: []const u8) Error!?[]const u8 {
+    fn containerQuery(self: *const Applied, token: []const u8, negated: bool) Error!?[]const u8 {
         const size, const name = splitMarkerName(token);
         if (size.len == 0 or (name.len == 0 and size.len != token.len)) return null;
         const below = startsWith(u8, size, "max-");
@@ -228,11 +298,26 @@ pub const Applied = struct {
         else
             self.config.theme.containers.get(bound) orelse return null;
         if (length.len == 0) return null;
-        return try std.fmt.allocPrint(self.arena, "@container {s}{s}(width {s} {s})", .{
-            name, if (name.len > 0) " " else "", if (below) "<" else ">=", length,
+        return try std.fmt.allocPrint(self.arena, "@container {s}{s}{s}(width {s} {s})", .{
+            name, if (name.len > 0) " " else "", if (negated) "not " else "", if (below) "<" else ">=", length,
         });
     }
 };
+
+/// In front of a condition that is excluded, for browsers without `not (...)`.
+const not_all = "not all and ";
+
+/// Whether other conditions can follow with `and`. In a list they would only
+/// belong to its last query, and next to `not` or `or` they are invalid.
+fn canCombine(condition: []const u8) bool {
+    var words = std.mem.tokenizeScalar(u8, condition, ' ');
+    var first = true;
+    while (words.next()) |word| : (first = false) {
+        if (first and std.ascii.eqlIgnoreCase(word, "not")) return false;
+        if (std.ascii.eqlIgnoreCase(word, "or") or std.mem.findScalar(u8, word, ',') != null) return false;
+    }
+    return true;
+}
 
 fn fixedMedia(variant: []const u8) ?[]const u8 {
     return tables.media_feature_variants.get(variant) orelse tables.preference_media_variants.get(variant);
@@ -283,7 +368,8 @@ fn pseudoClass(token: []const u8) ?[]const u8 {
 fn elementCondition(arena: Allocator, token: []const u8, element: []const u8) Error!?[]const u8 {
     if (parser.bracketed(token)) |inner| {
         const text = std.mem.trim(u8, try spaced(arena, inner), " ");
-        if (text.len == 0) return null;
+        // An at-rule says nothing about an element.
+        if (text.len == 0 or text[0] == '@') return null;
         if (std.mem.findScalar(u8, text, '&') != null) return try std.mem.replaceOwned(u8, arena, text, "&", element);
         return try std.fmt.allocPrint(arena, ":is({s})", .{text});
     }
@@ -307,7 +393,7 @@ fn negatableSelector(arena: Allocator, token: []const u8) Error!?[]const u8 {
 }
 
 fn hasCondition(arena: Allocator, token: []const u8) Error!?[]const u8 {
-    if (parser.bracketed(token)) |inner| return try std.fmt.allocPrint(arena, ":has({s})", .{try spaced(arena, inner)});
+    if (parser.bracketed(token)) |inner| return if (startsWith(u8, inner, "@")) null else try std.fmt.allocPrint(arena, ":has({s})", .{try spaced(arena, inner)});
     // One `:has()` cannot contain another.
     if (std.mem.find(u8, token, "has-") != null) return null;
     return try std.fmt.allocPrint(arena, ":has({s})", .{try elementCondition(arena, token, "*") orelse return null});
@@ -329,11 +415,17 @@ fn nthSelector(arena: Allocator, variant: []const u8) Error!?[]const u8 {
     return null;
 }
 
+/// `supports-grid` asks whether there is such a property. In brackets it is a
+/// declaration, as in `[display:grid]`, or a whole condition.
 fn supportsCondition(arena: Allocator, token: []const u8) Error!?[]const u8 {
     if (token.len == 0) return null;
-    const inner = try spaced(arena, parser.bracketed(token) orelse return try std.fmt.allocPrint(arena, "({s})", .{token}));
-    const property, const value = std.mem.cutScalar(u8, inner, ':') orelse return try std.fmt.allocPrint(arena, "({s})", .{inner});
-    return try std.fmt.allocPrint(arena, "({s}: {s})", .{ std.mem.trim(u8, property, " "), std.mem.trim(u8, value, " ") });
+    const inner = std.mem.trim(u8, try spaced(arena, parser.bracketed(token) orelse token), " ");
+    const colon = std.mem.findScalar(u8, inner, ':');
+    const property = std.mem.trim(u8, inner[0 .. colon orelse inner.len], " ");
+    for (property) |c| if (!std.ascii.isAlphanumeric(c) and c != '-') return try std.fmt.allocPrint(arena, "({s})", .{inner});
+    if (property.len == 0) return null;
+    const value = if (colon) |at| std.mem.trim(u8, inner[at + 1 ..], " ") else "var(--tc)";
+    return try std.fmt.allocPrint(arena, "({s}: {s})", .{ property, value });
 }
 
 /// `data-open` tests for presence, `aria-checked` for `"true"`, and
@@ -401,14 +493,15 @@ test "escape" {
     try std.testing.expectEqualStrings("a\\[b\\]", try escape(a, "a[b]"));
 }
 
-fn expectSelector(variant: []const u8, expected: []const u8, dark_mode: @FieldType(Config, "dark_mode")) !void {
+fn expectSelector(variants: []const u8, expected: []const u8, dark_mode: @FieldType(Config, "dark_mode")) !void {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const config: Config = .{ .theme = try .init(arena.allocator(), null), .dark_mode = dark_mode };
-    var applied: Applied = .{ .arena = arena.allocator(), .config = &config, .selector = ".x" };
-    try std.testing.expect(try applied.apply(variant));
+    var applied: Applied = .{ .arena = arena.allocator(), .config = &config, .host = ".x" };
+    for (try parser.splitTopLevel(arena.allocator(), variants, ':')) |variant| try std.testing.expect(try applied.apply(variant));
     const rules = try applied.atRules();
-    try std.testing.expectEqualStrings(expected, if (rules.len > 0) rules[0] else try applied.finish());
+    const actual = if (rules.len > 0) try std.mem.join(arena.allocator(), " ", rules) else try applied.finish("");
+    try std.testing.expectEqualStrings(expected, actual);
 }
 
 test "negation and conditions on other elements" {
@@ -420,4 +513,38 @@ test "negation and conditions on other elements" {
     try expectSelector("has-data-open", ".x:has([data-open])", .class);
     try expectSelector("has-not-checked", ".x:has(:not(:checked))", .class);
     try expectSelector("[@supports(display:grid)]", "@supports (display:grid)", .class);
+}
+
+test "every selector takes the variants that follow" {
+    try expectSelector("[&_p,&_a]:hover", ".x p:hover, .x a:hover", .class);
+    try expectSelector("hover:[&_p,&_a]", ".x:hover p, .x:hover a", .class);
+    try expectSelector("[.a_&,.b_&]:group-hover", ".group:hover .a .x, .group:hover .b .x", .class);
+    try expectSelector("[&_p,&_a]:*", ":is(.x p > *), :is(.x a > *)", .class);
+    try expectSelector("[&:is(a,b)]", ".x:is(a,b)", .class);
+}
+
+test "several conditions on other elements" {
+    try expectSelector("peer-checked:peer-focus", ".peer:checked ~ .x:is(.peer:focus ~ *)", .class);
+    try expectSelector("group-hover/a:group-focus/b", ".group\\/a:hover .x:is(.group\\/b:focus *)", .class);
+    try expectSelector("peer-checked:[&_p]:peer-focus", ".peer:checked ~ .x:is(.peer:focus ~ *) p", .class);
+    try expectSelector("group-hover:in-focus", ".group:hover .x:is(:where(:focus) *)", .class);
+}
+
+test "media queries that cannot be combined" {
+    try expectSelector("md:print", "@media print and (min-width: 768px)", .class);
+    try expectSelector("not-md:print", "@media print @media not (min-width: 768px)", .class);
+    try expectSelector("[@media_print,_screen]:md", "@media (min-width: 768px) @media print, screen", .class);
+    try expectSelector("not-max-md", "@media not (max-width: 767.98px)", .class);
+    try expectSelector("not-min-[600px]", "@media not (min-width: 600px)", .class);
+    try expectSelector("not-[@media_print]", "@media not print", .class);
+    try expectSelector("not-[@media(hover)_and_(color)]", "@media not ((hover) and (color))", .class);
+    try expectSelector("not-@md/main", "@container main not (width >= 28rem)", .class);
+}
+
+test "supports" {
+    try expectSelector("supports-grid", "@supports (grid: var(--tc))", .class);
+    try expectSelector("supports-[display:grid]", "@supports (display: grid)", .class);
+    try expectSelector("supports-[selector(:has(a))]", "@supports (selector(:has(a)))", .class);
+    try expectSelector("not-supports-[gap:1px]", "@supports not (gap: 1px)", .class);
+    try expectSelector("not-[@supports(display:grid)]", "@supports not (display:grid)", .class);
 }
