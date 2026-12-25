@@ -24,12 +24,17 @@ pub const Result = struct {
     warnings: []const []const u8,
 };
 
-pub const Error = Allocator.Error || Io.Cancelable || error{InputUnreadable};
+pub const Error = Allocator.Error || Io.Cancelable || error{ InputUnreadable, OutputIsInput };
 
 /// Nothing is written. The result lives in `arena`; `gpa` has to be safe to
 /// use from several threads.
 pub fn build(gpa: Allocator, arena: Allocator, io: Io, root: Io.Dir, settings: *const Settings) Error!Result {
     const file = &settings.file;
+    if (file.input) |path| {
+        const paths = [_][]const u8{ try std.fs.path.resolve(arena, &.{path}), try std.fs.path.resolve(arena, &.{file.output}) };
+        // Every build would add to what the one before it wrote.
+        if (std.mem.eql(u8, paths[0], paths[1])) return error.OutputIsInput;
+    }
     var warnings: std.ArrayList([]const u8) = .empty;
     try warnings.appendSlice(arena, settings.warnings);
 
@@ -134,6 +139,10 @@ test build {
     const expected = try std.fmt.allocPrint(arena, "@import \"x.css\";.flex{{display:flex}}.m-1{{margin:.25rem}}.m-2{{margin:.5rem}}.{s}{{padding:.25rem}}.a{{padding:1rem}}", .{compiled});
     try std.testing.expectEqualStrings(expected, result.css);
     try std.testing.expectEqualStrings("./dist/src/index.html", try transformedPath(arena, &settings, result.transformed.keys()[0]));
+
+    var same = settings;
+    same.file.output = "./x/../app.css";
+    try std.testing.expectError(error.OutputIsInput, build(std.testing.allocator, arena, io, tmp.dir, &same));
 
     try write(arena, io, tmp.dir, "dist/a/b.css", result.css);
     try std.testing.expectEqualStrings(result.css, try tmp.dir.readFileAlloc(io, "dist/a/b.css", arena, .unlimited));

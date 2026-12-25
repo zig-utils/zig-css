@@ -21,7 +21,7 @@ A wrong value is an error that names the setting. An unknown one is a warning.
 | --- | --- | --- |
 | `content` | `["./src/**/*.{html,js,ts,jsx,tsx,stx}"]` | Files to look for classes in |
 | `output` | `"./dist/styles.css"` | |
-| `input` | none | A stylesheet to process and append |
+| `input` | none | A stylesheet to process and append; not the same file as `output` |
 | `minify` | `true` | |
 | `watch` | `false` | Make `build` behave like `watch` |
 | `verbose` | `false` | |

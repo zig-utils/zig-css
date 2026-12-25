@@ -179,6 +179,7 @@ fn runBuild(ctx: *Context, arena: Allocator, settings: *const Settings) !void {
     const started: Io.Timestamp = .now(ctx.io, .awake);
     const result = project.build(ctx.gpa, arena, ctx.io, ctx.cwd, settings) catch |err| switch (err) {
         error.InputUnreadable => return ctx.fail("Could not read input file: {s}", .{file.input.?}),
+        error.OutputIsInput => return ctx.fail("The output would replace the input file: {s}", .{file.output}),
         else => return err,
     };
     project.builder.write(arena, ctx.io, ctx.cwd, file.output, result.css) catch |err|
@@ -331,6 +332,7 @@ fn analyze(ctx: *Context) !void {
     const started: Io.Timestamp = .now(ctx.io, .awake);
     const result = project.build(ctx.gpa, arena, ctx.io, ctx.cwd, &settings) catch |err| switch (err) {
         error.InputUnreadable => return ctx.fail("Could not read input file: {s}", .{settings.file.input.?}),
+        error.OutputIsInput => return ctx.fail("The output would replace the input file: {s}", .{settings.file.output}),
         else => return err,
     };
     const duration = milliseconds(ctx.io, started);
