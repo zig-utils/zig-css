@@ -34,5 +34,11 @@
   "via-purple-500/75": ".via-purple-500\\/75 {\n--tc-gradient-via: oklch(62.7% 0.265 303.9 / 0.75) var(--tc-gradient-via-position, ),;\n--tc-gradient-stops: var(--tc-gradient-from, transparent) var(--tc-gradient-from-position, ), var(--tc-gradient-via, ) var(--tc-gradient-to, transparent) var(--tc-gradient-to-position, );\n}",
   "via-sky-400": ".via-sky-400 {\n--tc-gradient-via: oklch(74.6% 0.16 232.661) var(--tc-gradient-via-position, ),;\n--tc-gradient-stops: var(--tc-gradient-from, transparent) var(--tc-gradient-from-position, ), var(--tc-gradient-via, ) var(--tc-gradient-to, transparent) var(--tc-gradient-to-position, );\n}",
   "via-transparent": ".via-transparent {\n--tc-gradient-via: transparent var(--tc-gradient-via-position, ),;\n--tc-gradient-stops: var(--tc-gradient-from, transparent) var(--tc-gradient-from-position, ), var(--tc-gradient-via, ) var(--tc-gradient-to, transparent) var(--tc-gradient-to-position, );\n}",
-  "w-[[]": ""
+  "w-[[]": "",
+  "divide-x-0": ".divide-x-0 > :not([hidden]) ~ :not([hidden]) {\n  --tc-divide-x-reverse: 0;\n  border-right-width: calc(0px * var(--tc-divide-x-reverse));\n  border-left-width: calc(0px * calc(1 - var(--tc-divide-x-reverse)));\n}",
+  "divide-y-0": ".divide-y-0 > :not([hidden]) ~ :not([hidden]) {\n  --tc-divide-y-reverse: 0;\n  border-top-width: calc(0px * calc(1 - var(--tc-divide-y-reverse)));\n  border-bottom-width: calc(0px * var(--tc-divide-y-reverse));\n}",
+  "group-hover:group-focus:bg-blue-500": ".group:hover .group-hover\\:group-focus\\:bg-blue-500:is(.group:focus *) {\n  background-color: oklch(62.3% 0.214 259.815);\n}",
+  "peer-checked:peer-focus:bg-red-500": ".peer:checked ~ .peer-checked\\:peer-focus\\:bg-red-500:is(.peer:focus ~ *) {\n  background-color: oklch(63.7% 0.237 25.331);\n}",
+  "space-x-0": ".space-x-0 > :not([hidden]) ~ :not([hidden]) {\n  --tc-space-x-reverse: 0;\n  margin-right: calc(0px * var(--tc-space-x-reverse));\n  margin-left: calc(0px * calc(1 - var(--tc-space-x-reverse)));\n}",
+  "space-y-0": ".space-y-0 > :not([hidden]) ~ :not([hidden]) {\n  --tc-space-y-reverse: 0;\n  margin-top: calc(0px * calc(1 - var(--tc-space-y-reverse)));\n  margin-bottom: calc(0px * var(--tc-space-y-reverse));\n}"
 }

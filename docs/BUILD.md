@@ -33,4 +33,8 @@ zig-css deliberately differs, the expected CSS is in
 - class names cut off in the middle, or with a modifier that means nothing,
   generate nothing;
 - the colors of a gradient leave room for a position, as in `from-10%`;
-- a length in brackets is a size, not a color, as in `border-[3px]`.
+- a length in brackets is a size, not a color, as in `border-[3px]`;
+- a zero inside `calc()` has a unit, as in `space-x-0`: browsers reject it
+  without one;
+- two variants that each look at another element, as in
+  `group-hover:group-focus:`, need not be about the same one.
