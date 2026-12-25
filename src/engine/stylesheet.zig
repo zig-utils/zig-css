@@ -81,7 +81,7 @@ const Processor = struct {
 
     /// Copy what is in front of `end`.
     fn copyUntil(self: *Processor, end: usize) Error!void {
-        try self.resolveTheme(self.done, end, &self.body);
+        try self.copyResolved(self.done, end, &self.body);
         self.done = end;
     }
 
@@ -91,7 +91,7 @@ const Processor = struct {
 
         const start = node.start + "@apply".len;
         var text: std.ArrayList(u8) = .empty;
-        try self.resolveTheme(start, node.end, &text);
+        try self.copyResolved(start, node.end, &text);
         var list = std.mem.trimEnd(u8, text.items, ";" ++ std.ascii.whitespace);
         const important = if (std.mem.cutSuffix(u8, list, "!important")) |rest| blk: {
             list = rest;
@@ -115,46 +115,59 @@ const Processor = struct {
     }
 
     /// Append part of the source to `out` with its `theme()` calls replaced.
-    fn resolveTheme(self: *Processor, start: usize, end: usize, out: *std.ArrayList(u8)) Error!void {
-        const text = self.source[start..end];
-        var lexer: css.tokenizer.Tokenizer = .{ .source = text };
-        var copied: usize = 0;
-        while (true) {
-            const token = lexer.next();
-            if (token.kind == .eof) break;
-            if (token.kind != .function or !std.ascii.eqlIgnoreCase(token.slice(text), "theme(")) continue;
-            var depth: usize = 1;
-            var comma: ?usize = null;
-            const last: ?css.tokenizer.Token = while (true) {
-                const inner = lexer.next();
-                switch (inner.kind) {
-                    .eof => break null,
-                    .function, .left_paren => depth += 1,
-                    .right_paren => {
-                        depth -= 1;
-                        if (depth == 0) break inner;
-                    },
-                    .comma => if (depth == 1 and comma == null) {
-                        comma = inner.start;
-                    },
-                    else => {},
-                }
-            };
-            const close = last orelse break;
-
-            const path = unquote(text[token.end .. comma orelse close.start]);
-            const value = try lookup(self.arena, self.generator.config, path) orelse fallback: {
-                if (comma) |at| break :fallback std.mem.trim(u8, text[at + 1 .. close.start], &std.ascii.whitespace);
-                try self.problem(.unknown_value, path, start + token.start);
-                continue;
-            };
-            try out.appendSlice(self.arena, text[copied..token.start]);
-            try out.appendSlice(self.arena, value);
-            copied = close.end;
-        }
-        try out.appendSlice(self.arena, text[copied..]);
+    fn copyResolved(self: *Processor, start: usize, end: usize, out: *std.ArrayList(u8)) Error!void {
+        var unknown: std.ArrayList(Unknown) = .empty;
+        try resolveTheme(self.arena, self.generator.config, self.source[start..end], out, &unknown);
+        for (unknown.items) |call| try self.problem(.unknown_value, call.path, start + call.offset);
     }
 };
+
+/// A `theme()` call for something that is not in the theme.
+pub const Unknown = struct {
+    path: []const u8,
+    offset: usize,
+};
+
+/// Append `text` to `out` with its `theme()` calls replaced. Those in `unknown`
+/// stay as they are.
+pub fn resolveTheme(arena: Allocator, config: *const Config, text: []const u8, out: *std.ArrayList(u8), unknown: *std.ArrayList(Unknown)) Error!void {
+    var lexer: css.tokenizer.Tokenizer = .{ .source = text };
+    var copied: usize = 0;
+    while (true) {
+        const token = lexer.next();
+        if (token.kind == .eof) break;
+        if (token.kind != .function or !std.ascii.eqlIgnoreCase(token.slice(text), "theme(")) continue;
+        var depth: usize = 1;
+        var comma: ?usize = null;
+        const last: ?css.tokenizer.Token = while (true) {
+            const inner = lexer.next();
+            switch (inner.kind) {
+                .eof => break null,
+                .function, .left_paren => depth += 1,
+                .right_paren => {
+                    depth -= 1;
+                    if (depth == 0) break inner;
+                },
+                .comma => if (depth == 1 and comma == null) {
+                    comma = inner.start;
+                },
+                else => {},
+            }
+        };
+        const close = last orelse break;
+
+        const path = unquote(text[token.end .. comma orelse close.start]);
+        const value = try lookup(arena, config, path) orelse fallback: {
+            if (comma) |at| break :fallback std.mem.trim(u8, text[at + 1 .. close.start], &std.ascii.whitespace);
+            try unknown.append(arena, .{ .path = path, .offset = token.start });
+            continue;
+        };
+        try out.appendSlice(arena, text[copied..token.start]);
+        try out.appendSlice(arena, value);
+        copied = close.end;
+    }
+    try out.appendSlice(arena, text[copied..]);
+}
 
 fn unquote(text: []const u8) []const u8 {
     return std.mem.trim(u8, text, "'\"" ++ std.ascii.whitespace);

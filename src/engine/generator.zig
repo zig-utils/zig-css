@@ -7,6 +7,7 @@ const Config = @import("config.zig").Config;
 const Icons = @import("icons.zig").Icons;
 const parser = @import("parser.zig");
 const rules = @import("rules.zig");
+const stylesheet = @import("stylesheet.zig");
 const tables = @import("data/tables.zig");
 const theme_types = @import("theme.zig");
 const types = @import("types.zig");
@@ -164,8 +165,16 @@ pub const Generator = struct {
     }
 
     /// `as` is the selector to style when it is not the class itself.
-    fn addUtility(self: *Generator, parsed: types.ParsedClass, as: ?[]const u8) Error!void {
+    fn addUtility(self: *Generator, class: types.ParsedClass, as: ?[]const u8) Error!void {
         const arena = self.arena.allocator();
+        var parsed = class;
+        if (parsed.arbitrary) if (parsed.value) |value| if (std.mem.find(u8, value, "theme(") != null) {
+            var unknown: std.ArrayList(stylesheet.Unknown) = .empty;
+            var resolved: std.ArrayList(u8) = .empty;
+            try stylesheet.resolveTheme(arena, self.config, value, &resolved, &unknown);
+            if (unknown.items.len > 0) return;
+            parsed.value = resolved.items;
+        };
         var context: rules.Context = .{
             .arena = arena,
             .config = self.config,

@@ -99,6 +99,9 @@ In the `input` stylesheet, `@apply` stands for the styles of utilities and
 }
 ```
 
+`theme()` also works in the brackets of a class, as in
+`w-[calc(100%-theme(spacing.4))]`.
+
 Variants become nested rules, which every current browser supports. Names that
 do not exist are reported with their line and column.
 
