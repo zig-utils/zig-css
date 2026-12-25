@@ -162,8 +162,6 @@ pub fn borderStyle(ctx: *Context) Error!bool {
     return ctx.is("border") and context.oneOf(text, &border_styles) and try ctx.emit("border-style", text);
 }
 
-const border_widths: StringMap = .initComptime(.{ .{ "0", "0px" }, .{ "2", "2px" }, .{ "4", "4px" }, .{ "8", "8px" } });
-
 const Side = struct { widths: []const []const u8, colors: []const []const u8 };
 
 const border_sides: std.StaticStringMap(Side) = .initComptime(.{
@@ -182,7 +180,7 @@ const border_sides: std.StaticStringMap(Side) = .initComptime(.{
 pub fn borderWidth(ctx: *Context) Error!bool {
     if (!ctx.is("border")) return false;
     const text = ctx.value() orelse return ctx.emit("border-width", "1px");
-    if (border_widths.get(text)) |width| return ctx.emit("border-width", width);
+    if (!ctx.class.arbitrary) if (try context.pixels(ctx, text)) |width| return ctx.emit("border-width", width);
     const side = border_sides.get(text) orelse return false;
     return ctx.emitAll(side.widths, "1px");
 }
@@ -195,8 +193,7 @@ pub fn borderSide(ctx: *Context) Error!bool {
         const is_color = color.modifierSlash(text) != null or ctx.kind(text) == .color;
         return ctx.emitAll(if (is_color) side.colors else side.widths, if (is_color) try ctx.colorValue(text) else text);
     }
-    if (border_widths.get(text)) |width| return ctx.emitAll(side.widths, width);
-    if (std.mem.eql(u8, text, "auto")) return false;
+    if (try context.pixels(ctx, text)) |width| return ctx.emitAll(side.widths, width);
     return ctx.emitAll(side.colors, try ctx.colorValue(text));
 }
 
