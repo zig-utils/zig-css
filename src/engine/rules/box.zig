@@ -41,8 +41,7 @@ pub fn spacing(ctx: *Context) Error!bool {
     const text = ctx.value() orelse return false;
     const is_margin = ctx.class.utility[0] == 'm';
     if (std.mem.eql(u8, text, "auto")) return is_margin and try ctx.emitAll(properties, "auto");
-    // Padding cannot be negative. The sign of `-p-[var(--x)]` is no longer in front of its value.
-    if (!is_margin and (text[0] == '-' or ctx.class.base[0] == '-')) return false;
+    if (!is_margin and text[0] == '-') return false; // padding cannot be negative
     if (text[0] != '-') return ctx.emitAll(properties, try ctx.spacing(text));
     const positive = try ctx.spacing(text[1..]) orelse return false;
     return ctx.emitAll(properties, try ctx.negate(positive));

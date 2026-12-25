@@ -1,6 +1,8 @@
 //! Every built-in utility. The first rule that recognises a class wins, so
 //! keywords come before the families that take a value.
 
+const std = @import("std");
+const ParsedClass = @import("types.zig").ParsedClass;
 const context = @import("rules/context.zig");
 const tables = @import("data/tables.zig");
 const box = @import("rules/box.zig");
@@ -91,6 +93,28 @@ pub const all = [_]Rule{
     typography.content,
     layout.display,
 };
+
+/// The utilities that mean something with a value below zero. Others ignore a
+/// sign in front of brackets no more than one in front of a name: `-w-[10px]`
+/// is as meaningless as `-w-4`.
+const signed = std.StaticStringMap(void).initComptime(.{
+    .{"m"},         .{"mx"},            .{"my"},           .{"mt"},                .{"mr"},          .{"mb"},          .{"ml"},
+    .{"ms"},        .{"me"},            .{"mbs"},          .{"mbe"},               .{"inset"},       .{"inset-x"},     .{"inset-y"},
+    .{"inset-s"},   .{"inset-e"},       .{"inset-bs"},     .{"inset-be"},          .{"top"},         .{"right"},       .{"bottom"},
+    .{"left"},      .{"start"},         .{"end"},          .{"scroll-m"},          .{"scroll-mx"},   .{"scroll-my"},   .{"scroll-mt"},
+    .{"scroll-mr"}, .{"scroll-mb"},     .{"scroll-ml"},    .{"scroll-ms"},         .{"scroll-me"},   .{"scroll-mbs"},  .{"scroll-mbe"},
+    .{"space-x"},   .{"space-y"},       .{"translate"},    .{"translate-x"},       .{"translate-y"}, .{"translate-z"}, .{"rotate"},
+    .{"rotate-x"},  .{"rotate-y"},      .{"rotate-z"},     .{"skew"},              .{"skew-x"},      .{"skew-y"},      .{"scale"},
+    .{"scale-x"},   .{"scale-y"},       .{"scale-z"},      .{"hue-rotate"},        .{"z"},           .{"order"},       .{"backdrop-hue-rotate"},
+    .{"col"},       .{"col-start"},     .{"col-end"},      .{"row"},               .{"row-start"},   .{"row-end"},     .{"outline-offset"},
+    .{"tracking"},  .{"indent"},        .{"bg-linear"},    .{"bg-conic"},          .{"mask-linear"}, .{"mask-conic"},  .{"underline-offset"},
+    .{"delay"},     .{"animate-delay"}, .{"word-spacing"}, .{"stroke-dashoffset"}, .{"align"},
+});
+
+/// Whether `class` has a sign its utility cannot have.
+pub fn isWronglySigned(class: *const ParsedClass) bool {
+    return class.arbitrary and class.base.len > 0 and class.base[0] == '-' and !signed.has(class.utility);
+}
 
 /// `[property:value]`
 fn arbitraryProperty(ctx: *Context) Error!bool {

@@ -173,7 +173,9 @@ pub const Generator = struct {
             .class = &parsed,
             .icons = self.icons,
         };
-        if (!try applyRule(&context, self.config.rules) and !try applyRule(&context, &rules.all)) return;
+        if (!try applyRule(&context, self.config.rules)) {
+            if (rules.isWronglySigned(&parsed) or !try applyRule(&context, &rules.all)) return;
+        }
 
         var applied: variants.Applied = .{
             .arena = arena,
