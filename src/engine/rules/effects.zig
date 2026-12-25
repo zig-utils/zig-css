@@ -34,9 +34,16 @@ fn hasSpace(text: []const u8) bool {
     return std.mem.findAny(u8, text, &std.ascii.whitespace) != null;
 }
 
+/// An opacity after a whole shadow in brackets, which has its own color.
+fn hasStrayOpacity(ctx: *const Context) bool {
+    const text = ctx.arbitrary() orelse return false;
+    return hasSpace(text) and color.modifierSlash(text) != null;
+}
+
 pub fn boxShadow(ctx: *Context) Error!bool {
     if (!ctx.is("shadow")) return false;
     const text = ctx.value();
+    if (hasStrayOpacity(ctx)) return false;
     const bracketed = if (ctx.arbitrary()) |value| (if (hasSpace(value) or std.mem.eql(u8, value, "none")) value else null) else null;
     if (bracketed orelse ctx.theme.box_shadow.get(text orelse "DEFAULT")) |shadow| {
         if (std.mem.eql(u8, shadow, "none")) try ctx.put("--tc-shadow", no_shadow) else try putShadow(ctx, shadow);
@@ -92,6 +99,7 @@ const inset_geometry: StringMap = .initComptime(.{
 pub fn insetShadow(ctx: *Context) Error!bool {
     const text = ctx.value() orelse return false;
     if (ctx.is("inset-shadow") and ctx.class.arbitrary) {
+        if (hasStrayOpacity(ctx)) return false;
         if (!hasSpace(text)) if (try ctx.colorValue(text)) |found| return ctx.emit("--tc-inset-shadow-color", found);
         return insetShadowLayer(ctx, try arbitraryInsetShadow(ctx, text));
     }
@@ -222,7 +230,7 @@ pub fn textShadow(ctx: *Context) Error!bool {
         if (text_shadows.get(parts.name)) |offsets|
             return ctx.emitFormat("text-shadow", "{s} var(--tc-text-shadow-color, {s})", .{ offsets, try shade(ctx, parts, "rgba(0, 0, 0, 0.05)") });
     }
-    if (ctx.class.arbitrary and hasSpace(text)) return ctx.emit("text-shadow", text);
+    if (ctx.class.arbitrary and hasSpace(text)) return !hasStrayOpacity(ctx) and try ctx.emit("text-shadow", text);
     return ctx.maybe("--tc-text-shadow-color", try ctx.colorValue(text));
 }
 
@@ -272,6 +280,7 @@ pub fn filter(ctx: *Context) Error!bool {
     }
     if (ctx.is("drop-shadow")) {
         const text = ctx.value() orelse "DEFAULT";
+        if (hasStrayOpacity(ctx)) return false;
         if (!ctx.class.arbitrary) {
             const parts = color.split(text, false) orelse return false;
             if (drop_shadows.get(parts.name)) |shadow| {
