@@ -83,7 +83,13 @@ pub fn parse(arena: Allocator, command: *const Command, args: []const []const u8
             on = false;
             const positive = command.find(std.mem.cutPrefix(u8, name, "no-") orelse break :option null);
             break :option if (positive != null and positive.?.value == null) positive else null;
-        } orelse return invalid(arena, message, "unknown option '{s}'", .{arg});
+        } orelse {
+            var names: std.ArrayList([]const u8) = .empty;
+            for (command.options) |option| try names.append(arena, option.name);
+            const name = std.mem.trimStart(u8, arg[0 .. std.mem.findScalar(u8, arg, '=') orelse arg.len], "-");
+            if (closest(name, names.items)) |meant| return invalid(arena, message, "unknown option '{s}'. Did you mean '--{s}'?", .{ arg, meant });
+            return invalid(arena, message, "unknown option '{s}'", .{arg});
+        };
 
         if (option.value) |what| {
             const value = given orelse blk: {
@@ -101,6 +107,36 @@ pub fn parse(arena: Allocator, command: *const Command, args: []const []const u8
     }
     if (command.operand) |what| if (parsed.operand == null and !parsed.help) return invalid(arena, message, "missing {s}", .{what});
     return parsed;
+}
+
+/// The one of `names` that `name` is most likely a typo of.
+pub fn closest(name: []const u8, names: []const []const u8) ?[]const u8 {
+    var best: ?[]const u8 = null;
+    // One letter in four may be wrong: enough for `buid`, too few for `run`.
+    var least = name.len / 4 + 1;
+    for (names) |candidate| {
+        const count = typos(name, candidate) orelse continue;
+        if (count >= least) continue;
+        least = count;
+        best = candidate;
+    }
+    return best;
+}
+
+/// How many letters have to be added, left out, replaced or swapped with the
+/// next one to turn `a` into `b`. Null for names that are too long to compare.
+fn typos(a: []const u8, b: []const u8) ?usize {
+    const longest = 32;
+    if (a.len > longest or b.len > longest) return null;
+    var rows: [longest + 1][longest + 1]usize = undefined;
+    for (0..a.len + 1) |i| rows[i][0] = i;
+    for (0..b.len + 1) |j| rows[0][j] = j;
+    for (a, 1..) |x, i| for (b, 1..) |y, j| {
+        rows[i][j] = @min(rows[i - 1][j] + 1, rows[i][j - 1] + 1, rows[i - 1][j - 1] + @intFromBool(x != y));
+        const swapped = i > 1 and j > 1 and x == b[j - 2] and y == a[i - 2];
+        if (swapped) rows[i][j] = @min(rows[i][j], rows[i - 2][j - 2] + 1);
+    };
+    return rows[a.len][b.len];
 }
 
 fn invalid(arena: Allocator, message: *[]const u8, comptime format: []const u8, args: anytype) Error {
@@ -149,6 +185,7 @@ test parse {
 
     for ([_]struct { []const []const u8, []const u8 }{
         .{ &.{"--nope"}, "unknown option '--nope'" },
+        .{ &.{"--minfy"}, "unknown option '--minfy'. Did you mean '--minify'?" },
         .{ &.{"--no-output"}, "unknown option '--no-output'" },
         .{ &.{ "a", "-o" }, "'-o' needs a path" },
         .{ &.{ "a", "--minify=1" }, "'--minify' does not take a value" },
@@ -158,4 +195,11 @@ test parse {
         try std.testing.expectError(error.InvalidUsage, parse(arena.allocator(), &test_command, case[0], &message));
         try std.testing.expectEqualStrings(case[1], message);
     }
+}
+
+test closest {
+    const names = [_][]const u8{ "build", "watch", "init", "check", "clean" };
+    for ([_][2][]const u8{ .{ "buid", "build" }, .{ "biuld", "build" }, .{ "wach", "watch" }, .{ "chekc", "check" } }) |case|
+        try std.testing.expectEqualStrings(case[1], closest(case[0], &names).?);
+    for ([_][]const u8{ "", "x", "run", "deploy" }) |name| try std.testing.expectEqual(null, closest(name, &names));
 }

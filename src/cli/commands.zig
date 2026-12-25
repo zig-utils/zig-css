@@ -520,7 +520,11 @@ pub fn run(ctx: *Context, words: []const []const u8) !u8 {
         };
         return 0;
     }
-    try ctx.err.print("❌ unknown command '{s}'\n\nRun '{s} --help' for a list.\n", .{ name, program });
+    var names: [commands.len][]const u8 = undefined;
+    for (&names, commands) |*known, entry| known.* = entry[0].name;
+    try ctx.err.print("❌ unknown command '{s}'", .{name});
+    if (args.closest(name, &names)) |meant| try ctx.err.print(". Did you mean '{s}'?", .{meant});
+    try ctx.err.print("\n\nRun '{s} --help' for a list.\n", .{program});
     return 2;
 }
 
