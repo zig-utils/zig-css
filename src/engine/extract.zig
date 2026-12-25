@@ -355,7 +355,9 @@ fn isClassName(name: []const u8, options: *const Options) bool {
     return isUtility(std.mem.cutPrefix(u8, bare[start..], "!") orelse bare[start..], options.groups != null);
 }
 
-fn isVariant(text: []const u8) bool {
+fn isVariant(variant: []const u8) bool {
+    // `not-@md`
+    const text = if (std.mem.startsWith(u8, variant, "not-@")) variant["not-".len..] else variant;
     if (std.mem.eql(u8, text, "*") or std.mem.eql(u8, text, "**")) return true;
     if (text.len == 0) return false;
     if (text[0] == '[') return parser.bracketed(text) != null;
