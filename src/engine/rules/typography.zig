@@ -97,9 +97,18 @@ const weights: StringMap = .initComptime(.{
     .{ "semibold", "600" }, .{ "bold", "700" },       .{ "extrabold", "800" }, .{ "black", "900" },
 });
 
+/// The words among weights, with those every property takes.
+const weight_keywords: std.StaticStringMapWithEql(void, std.static_string_map.eqlAsciiIgnoreCase) = .initComptime(.{
+    .{"normal"},  .{"bold"},  .{"bolder"}, .{"lighter"},      .{"inherit"},
+    .{"initial"}, .{"unset"}, .{"revert"}, .{"revert-layer"},
+});
+
+/// A function, like `var()` or `calc()`, is taken for a weight.
 fn isWeight(text: []const u8) bool {
-    if (std.mem.startsWith(u8, text, "var(") or std.mem.startsWith(u8, text, "calc(")) return true;
-    return numbers.isDecimal(text) or context.oneOf(text, &.{ "normal", "bold", "bolder", "lighter" });
+    if (numbers.isDecimal(text) or weight_keywords.has(text)) return true;
+    const name = text[0 .. std.mem.findScalar(u8, text, '(') orelse return false];
+    for (name) |c| if (!std.ascii.isAlphanumeric(c) and c != '-') return false;
+    return name.len > 0;
 }
 
 pub fn font(ctx: *Context) Error!bool {
