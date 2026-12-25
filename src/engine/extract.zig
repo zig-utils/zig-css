@@ -338,11 +338,15 @@ fn isClassName(name: []const u8, options: *const Options) bool {
     var bare = std.mem.cutPrefix(u8, name, "!") orelse name;
     bare = std.mem.cutSuffix(u8, bare, "!") orelse bare;
     var depth: usize = 0;
+    // Only counted outside square brackets, where text may hold just one.
+    var parentheses: usize = 0;
     var start: usize = 0;
     for (bare, 0..) |c, i| switch (c) {
         '[' => depth += 1,
         ']' => depth -|= 1,
-        ':' => if (depth == 0) {
+        '(' => parentheses += @intFromBool(depth == 0),
+        ')' => parentheses -|= @intFromBool(depth == 0),
+        ':' => if (depth == 0 and parentheses == 0) {
             if (!isVariant(bare[start..i])) return false;
             start = i + 1;
         },
@@ -370,17 +374,22 @@ fn isUtility(text: []const u8, grouped: bool) bool {
     return isShaped(text[start + 1 ..], grouped);
 }
 
-/// A name, then `-[...]` (or, when `loose`, `[...]`), then a modifier.
+/// A name, then `-[...]` or `-(--x)` (or, when `loose`, `[...]`), then a
+/// modifier.
 fn isShaped(text: []const u8, loose: bool) bool {
     var i = nameLength(text);
     if (i < text.len and text[i] == '[') {
         if (!loose and (i == 0 or text[i - 1] != '-')) return false;
         i = bracketEnd(text, i) orelse return false;
+    } else if (i < text.len and text[i] == '(') {
+        if (i == 0 or text[i - 1] != '-') return false;
+        i = variableEnd(text, i) orelse return false;
     }
     if (i == text.len) return true;
     if (text[i] != '/' or i + 1 == text.len) return false;
     i += 1;
     if (text[i] == '[') return bracketEnd(text, i) == text.len;
+    if (text[i] == '(') return variableEnd(text, i) == text.len;
     return i + nameLength(text[i..]) == text.len;
 }
 
@@ -398,6 +407,20 @@ fn bracketEnd(text: []const u8, open: usize) ?usize {
         if (c != ']') continue;
         depth -= 1;
         if (depth == 0) return if (i > open + 1) i + 1 else null;
+    }
+    return null;
+}
+
+/// Just past the parenthesis closing the one at `open`, if there is a variable
+/// in between.
+fn variableEnd(text: []const u8, open: usize) ?usize {
+    if (parser.variableStart(text[open + 1 ..]) == null) return null;
+    var depth: usize = 0;
+    for (text[open..], open..) |c, i| {
+        if (c == '(') depth += 1;
+        if (c != ')') continue;
+        depth -= 1;
+        if (depth == 0) return i + 1;
     }
     return null;
 }
@@ -424,6 +447,7 @@ test "class attributes" {
     try expectClasses("<a className='from-10% [&>p]:mt-2 bg-[url(\"a b\")]'>", .{ .code_strings = false }, "from-10% [&>p]:mt-2 bg-[url(\"a b\")]");
     try expectClasses("<a class=\"p-4 {{ open ? 'x' : y }} m-2\">", .{ .code_strings = false }, "p-4 m-2 x");
     try expectClasses("<a class = \"grid\" subclass=\"nope\">", .{}, "grid");
+    try expectClasses("<a class='md:p-(length:--x) bg-(--c)/50 bg-red-500/(--o) f-(x)'>", .{}, "md:p-(length:--x) bg-(--c)/50 bg-red-500/(--o)");
 }
 
 test "class expressions" {

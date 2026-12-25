@@ -4,6 +4,7 @@ const std = @import("std");
 const context = @import("context.zig");
 const color = @import("../color.zig");
 const numbers = @import("../numbers.zig");
+const parser = @import("../parser.zig");
 const tables = @import("../data/tables.zig");
 const Context = context.Context;
 const Error = context.Error;
@@ -28,14 +29,12 @@ pub fn fontSize(ctx: *Context) Error!bool {
     if (!ctx.is("text")) return false;
     var text = ctx.value() orelse return false;
     var height: ?[]const u8 = null;
-    if (std.mem.findScalarLast(u8, text, '/')) |slash| {
+    if (color.modifierSlash(text)) |slash| {
         const before = text[0..slash];
         const after = text[slash + 1 ..];
-        if (after.len > 0 and (ctx.theme.font_size.contains(before) or
-            (ctx.class.arbitrary and std.mem.findScalar(u8, after, ')') == null)))
-        {
+        if (after.len > 0 and (ctx.theme.font_size.contains(before) or ctx.class.arbitrary)) {
             text = before;
-            const bare = if (after.len > 2 and after[0] == '[' and after[after.len - 1] == ']') after[1 .. after.len - 1] else after;
+            const bare = try parser.unwrap(ctx.arena, after) orelse after;
             height = if (ctx.class.modifier_arbitrary) bare else try lineHeight(ctx, bare) orelse bare;
         }
     }

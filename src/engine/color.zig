@@ -51,19 +51,31 @@ pub fn modifierSlash(value: []const u8) ?usize {
     return null;
 }
 
+pub const Opacity = union(enum) {
+    fraction: f64,
+    /// Known only to the browser: `var(--x)`, or `(--x)` for short.
+    expression: []const u8,
+};
+
 /// `50` is a percentage; `[0.5]`, or `0.5` once the brackets are gone, is a
 /// fraction. Null when it is out of range or not a number.
-pub fn parseOpacity(text: []const u8, arbitrary: bool) ?f64 {
+pub fn parseOpacity(text: []const u8, arbitrary: bool) ?Opacity {
     if (text.len >= 2 and text[0] == '[' and text[text.len - 1] == ']') return parseOpacity(text[1 .. text.len - 1], true);
+    if (std.mem.startsWith(u8, text, "(--") and std.mem.endsWith(u8, text, ")")) return .{ .expression = text };
+    if (arbitrary) {
+        for ([_][]const u8{ "var(", "calc(" }) |function| {
+            if (std.mem.startsWith(u8, text, function) and std.mem.endsWith(u8, text, ")")) return .{ .expression = text };
+        }
+    }
     const number = numbers.leadingFloat(text) orelse return null;
-    if (arbitrary) return if (number >= 0 and number <= 1) number else null;
-    const percent = @trunc(number);
-    return if (percent >= 0 and percent <= 100) percent / 100 else null;
+    if (arbitrary and !numbers.isPercentage(text)) return if (number >= 0 and number <= 1) .{ .fraction = number } else null;
+    const percent = if (arbitrary) number else @trunc(number);
+    return if (percent >= 0 and percent <= 100) .{ .fraction = percent / 100 } else null;
 }
 
 pub const Split = struct {
     name: []const u8,
-    opacity: ?f64 = null,
+    opacity: ?Opacity = null,
 };
 
 /// Separate a color from its opacity modifier. Null when the modifier is
@@ -74,11 +86,17 @@ pub fn split(value: []const u8, modifier_arbitrary: bool) ?Split {
     return .{ .name = value[0..slash], .opacity = opacity };
 }
 
-pub fn applyOpacity(allocator: Allocator, color: []const u8, opacity: f64) Error![]const u8 {
+pub fn applyOpacity(allocator: Allocator, color: []const u8, opacity: Opacity) Error![]const u8 {
     const bare = if (color.len >= 2 and color[0] == '[' and color[color.len - 1] == ']') color[1 .. color.len - 1] else color;
     if (std.mem.eql(u8, bare, "inherit") or std.mem.eql(u8, bare, "transparent")) return bare;
 
-    const alpha = try numbers.print(allocator, opacity);
+    const fraction = switch (opacity) {
+        .fraction => |fraction| fraction,
+        .expression => |text| return std.fmt.allocPrint(allocator, "color-mix(in srgb, {s} {s}{s}, transparent)", .{
+            bare, if (text[0] == '(') "var" else "", text,
+        }),
+    };
+    const alpha = try numbers.print(allocator, fraction);
     if (hexChannels(bare)) |rgb| {
         return std.fmt.allocPrint(allocator, "rgb({d} {d} {d} / {s})", .{ rgb[0], rgb[1], rgb[2], alpha });
     }
@@ -95,7 +113,7 @@ pub fn applyOpacity(allocator: Allocator, color: []const u8, opacity: f64) Error
             }
         }
     }
-    const percent = try numbers.print(allocator, @round(opacity * 10_000) / 100);
+    const percent = try numbers.print(allocator, @round(fraction * 10_000) / 100);
     return std.fmt.allocPrint(allocator, "color-mix(in srgb, {s} {s}%, transparent)", .{ bare, percent });
 }
 
@@ -166,15 +184,18 @@ test "opacity" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    try std.testing.expectEqualStrings("rgb(255 0 0 / 0.5)", try applyOpacity(a, "#f00", 0.5));
-    try std.testing.expectEqualStrings("oklch(50% 0.1 20 / 0.5)", try applyOpacity(a, "oklch(50% 0.1 20)", 0.5));
+    try std.testing.expectEqualStrings("rgb(255 0 0 / 0.5)", try applyOpacity(a, "#f00", .{ .fraction = 0.5 }));
+    try std.testing.expectEqualStrings("oklch(50% 0.1 20 / 0.5)", try applyOpacity(a, "oklch(50% 0.1 20)", .{ .fraction = 0.5 }));
     try std.testing.expectEqualStrings(
         "color-mix(in srgb, oklch(50% 0.1 20 / 0.3) 50%, transparent)",
-        try applyOpacity(a, "oklch(50% 0.1 20 / 0.3)", 0.5),
+        try applyOpacity(a, "oklch(50% 0.1 20 / 0.3)", .{ .fraction = 0.5 }),
     );
-    try std.testing.expectEqualStrings("color-mix(in srgb, #xyz 50%, transparent)", try applyOpacity(a, "#xyz", 0.5));
-    try std.testing.expectEqualStrings("transparent", try applyOpacity(a, "transparent", 0.5));
+    try std.testing.expectEqualStrings("color-mix(in srgb, #xyz 50%, transparent)", try applyOpacity(a, "#xyz", .{ .fraction = 0.5 }));
+    try std.testing.expectEqualStrings("transparent", try applyOpacity(a, "transparent", .{ .fraction = 0.5 }));
     try std.testing.expectEqual(null, parseOpacity("150", false));
+    try std.testing.expectEqual(0.125, parseOpacity("[12.5%]", false).?.fraction);
+    try std.testing.expectEqualStrings("color-mix(in srgb, #f00 var(--x), transparent)", try applyOpacity(a, "#f00", parseOpacity("(--x)", false).?));
+    try std.testing.expectEqualStrings("color-mix(in srgb, #f00 var(--x), transparent)", try applyOpacity(a, "#f00", parseOpacity("[var(--x)]", false).?));
 }
 
 test "only a top-level slash starts a modifier" {

@@ -95,10 +95,13 @@ fn parseArbitraryProperty(arena: Allocator, parsed: *ParsedClass, token: []const
     return true;
 }
 
-/// `w-[10px]`, `-top-[3px]`, `text-[color:red]`, `bg-[#fff]/50`, `bg-[#fff]/[0.5]`
+/// `w-[10px]`, `-top-[3px]`, `text-[color:red]`, `bg-[#fff]/50`, `bg-[#fff]/[0.5]`,
+/// and the same with a variable: `w-(--x)`, `text-(color:--x)`, `bg-(--x)/(--y)`
 fn parseArbitraryValue(arena: Allocator, parsed: *ParsedClass, token: []const u8) Error!bool {
     const negative = std.mem.startsWith(u8, token, "-");
-    const open = std.mem.findPos(u8, token, @intFromBool(negative), "-[") orelse return false;
+    const open = for (token[0..token.len -| 1], 0..) |c, i| {
+        if (c == '-' and i >= @intFromBool(negative) and (token[i + 1] == '[' or token[i + 1] == '(')) break i;
+    } else return false;
     const name = token[@intFromBool(negative)..open];
     if (!isName(name)) return false;
     const rest = token[open + 1 ..];
@@ -112,8 +115,7 @@ fn parseArbitraryValue(arena: Allocator, parsed: *ParsedClass, token: []const u8
             modifier = pieces[1];
         }
     }
-    const inner = bracketed(rest[0..close]) orelse return false;
-    var value = try decodeArbitrary(arena, inner);
+    var value = try unwrap(arena, rest[0..close]) orelse return false;
     if (std.mem.cutScalar(u8, value, ':')) |hinted| {
         for (type_hints) |hint| {
             if (std.ascii.eqlIgnoreCase(hint, hinted[0])) {
@@ -125,7 +127,7 @@ fn parseArbitraryValue(arena: Allocator, parsed: *ParsedClass, token: []const u8
     }
     if (negative) value = try numbers.negate(arena, value);
     if (modifier) |text| {
-        const fraction = bracketed(text);
+        const fraction = try unwrap(arena, text);
         parsed.modifier_arbitrary = fraction != null;
         value = try std.fmt.allocPrint(arena, "{s}/{s}", .{ value, fraction orelse text });
     }
@@ -161,31 +163,56 @@ fn isName(text: []const u8) bool {
 
 /// The inside of `[...]`, unless it is empty or the brackets are not a pair.
 pub fn bracketed(text: []const u8) ?[]const u8 {
-    if (text.len < 3 or text[0] != '[' or text[text.len - 1] != ']') return null;
+    return enclosed(text, '[', ']');
+}
+
+fn enclosed(text: []const u8, open: u8, close: u8) ?[]const u8 {
+    if (text.len < 3 or text[0] != open or text[text.len - 1] != close) return null;
     var depth: usize = 0;
-    for (text, 0..) |c, i| switch (c) {
-        '[' => depth += 1,
-        ']' => {
-            depth -= 1;
-            if (depth == 0 and i + 1 < text.len) return null;
-        },
-        else => {},
-    };
+    for (text, 0..) |c, i| {
+        if (c == open) depth += 1;
+        if (c != close) continue;
+        depth -= 1;
+        if (depth == 0 and i + 1 < text.len) return null;
+    }
     return text[1 .. text.len - 1];
 }
 
-/// Split at every `separator` outside square brackets. Always returns at least
-/// one piece.
+/// The CSS in `[...]`, or for the variable in `(--x)` or `(length:--x)`.
+pub fn unwrap(arena: Allocator, text: []const u8) Error!?[]const u8 {
+    if (bracketed(text)) |inner| return try decodeArbitrary(arena, inner);
+    const inner = enclosed(text, '(', ')') orelse return null;
+    const start = variableStart(inner) orelse return null;
+    return try decodeArbitrary(arena, try std.fmt.allocPrint(arena, "{s}var({s})", .{ inner[0..start], inner[start..] }));
+}
+
+/// Where the variable starts in `--x` and `length:--x`.
+pub fn variableStart(inner: []const u8) ?usize {
+    const start = if (std.mem.startsWith(u8, inner, "--")) 0 else (std.mem.find(u8, inner, ":--") orelse return null) + 1;
+    if (start > 0 and !isName(inner[0 .. start - 1])) return null;
+    return if (inner.len > start + 2) start else null;
+}
+
+/// Split at every `separator` outside brackets. Always returns at least one
+/// piece.
 pub fn splitTopLevel(arena: Allocator, text: []const u8, separator: u8) Error![]const []const u8 {
     var pieces: std.ArrayList([]const u8) = .empty;
     var depth: usize = 0;
+    // Only counted outside square brackets, where text may hold just one.
+    var parentheses: usize = 0;
     var start: usize = 0;
     for (text, 0..) |c, i| {
         if (c == '[') {
             depth += 1;
         } else if (c == ']') {
             depth -|= 1;
-        } else if (c == separator and depth == 0) {
+        } else if (depth > 0) {
+            continue;
+        } else if (c == '(') {
+            parentheses += 1;
+        } else if (c == ')') {
+            parentheses -|= 1;
+        } else if (c == separator and parentheses == 0) {
             try pieces.append(arena, text[start..i]);
             start = i + 1;
         }
@@ -195,7 +222,8 @@ pub fn splitTopLevel(arena: Allocator, text: []const u8, separator: u8) Error![]
 }
 
 /// Turn the inside of brackets into CSS: `_` is a space (`\_` an underscore)
-/// except inside `url()`, and math operators get the spaces CSS requires.
+/// except inside `url()` and in the names of variables, and math operators get
+/// the spaces CSS requires.
 pub fn decodeArbitrary(arena: Allocator, text: []const u8) Error![]const u8 {
     if (std.mem.findScalar(u8, text, '_') == null) return spaceMathOperators(arena, text);
     var out: std.ArrayList(u8) = .empty;
@@ -212,6 +240,10 @@ pub fn decodeArbitrary(arena: Allocator, text: []const u8) Error![]const u8 {
             while (end < rest.len and depth > 0) : (end += 1) {
                 if (rest[end] == '(') depth += 1 else if (rest[end] == ')') depth -= 1;
             }
+            out.appendSliceAssumeCapacity(rest[0..end]);
+            i += end;
+        } else if (std.mem.startsWith(u8, rest, "var(--")) {
+            const end = std.mem.findAny(u8, rest, ",)") orelse rest.len;
             out.appendSliceAssumeCapacity(rest[0..end]);
             i += end;
         } else {
@@ -311,6 +343,13 @@ test "parse" {
         .{ "bg-[rgb(1_2_3)]/50", "bg", "rgb(1 2 3)/50" },
         .{ "[mask-type:luminance]", "mask-type", "luminance" },
         .{ "bg-[url(/a_b.png)]", "bg", "url(/a_b.png)" },
+        .{ "w-[var(--a_b,1px_)]", "w", "var(--a_b,1px )" },
+        .{ "bg-(--a_b)", "bg", "var(--a_b)" },
+        .{ "-mt-(--x)", "mt", "calc(var(--x) * -1)" },
+        .{ "border-t-(length:--x)", "border-t", "var(--x)" },
+        .{ "bg-(--x)/(--y)", "bg", "var(--x)/var(--y)" },
+        .{ "bg-red-500/(--y)", "bg", "red-500/(--y)" },
+        .{ "bg-(x)", "bg", "(x)" },
         .{ "bg-", "bg-", null },
         .{ "", "", null },
     }) |case| {
@@ -339,6 +378,9 @@ test "type hints and modifiers" {
     try std.testing.expectEqualStrings("color", hinted.type_hint.?);
     try std.testing.expectEqualStrings("var(--x)", hinted.value.?);
     try std.testing.expect((try parse(arena.allocator(), "bg-[#fff]/[0.5]")).modifier_arbitrary);
+    const variable = try parse(arena.allocator(), "md:text-(length:--x)");
+    try std.testing.expectEqualStrings("length", variable.type_hint.?);
+    try std.testing.expectEqual(1, variable.variants.len);
 }
 
 test bracketed {
@@ -350,7 +392,7 @@ test bracketed {
 test "odd class names" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
-    for ([_][]const u8{ "", "-", "!", "!!", "-[", "-[]", "[", "]", ":", "::", "a:", ":a", "[:]", "w-[", "w-]", "--", "-[a]/[b]", "a-[b:]", "/", "a/" }) |name| {
+    for ([_][]const u8{ "", "-", "!", "!!", "-[", "-[]", "[", "]", ":", "::", "a:", ":a", "[:]", "w-[", "w-(", "w-(--)", "w-(:--x)", "w-(--x", "(--x)", ")(", "w-]", "--", "-[a]/[b]", "a-[b:]", "/", "a/" }) |name| {
         _ = try parse(arena.allocator(), name);
     }
 }
