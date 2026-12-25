@@ -883,6 +883,7 @@ pub const opacity_utilities = [_][]const u8{
     "inset-shadow",
     "inset-ring",
     "text-shadow",
+    "drop-shadow",
     "text-emphasis-color",
     "column-rule",
     "scrollbar-thumb",

@@ -39,16 +39,16 @@ pub fn boxShadow(ctx: *Context) Error!bool {
     const text = ctx.value();
     const bracketed = if (ctx.arbitrary()) |value| (if (hasSpace(value) or std.mem.eql(u8, value, "none")) value else null) else null;
     if (bracketed orelse ctx.theme.box_shadow.get(text orelse "DEFAULT")) |shadow| {
-        if (std.mem.eql(u8, shadow, "none")) {
-            try ctx.put("--tc-shadow", no_shadow);
-        } else {
-            try ctx.put("--tc-shadow", shadow);
-            try ctx.put("--tc-shadow-colored", try colorable(ctx, shadow));
-        }
+        if (std.mem.eql(u8, shadow, "none")) try ctx.put("--tc-shadow", no_shadow) else try putShadow(ctx, shadow);
         return ctx.emit("box-shadow", shadow_layers);
     }
     const name = text orelse return false;
     const parts = color.split(name, ctx.class.modifier_arbitrary) orelse return false;
+    if (parts.opacity) |alpha| if (!ctx.class.arbitrary) if (ctx.theme.box_shadow.get(parts.name)) |shadow| {
+        if (std.mem.eql(u8, shadow, "none")) return false;
+        try putShadow(ctx, try recolor(ctx, shadow, "", try color.applyOpacity(ctx.arena, "#000", alpha)));
+        return ctx.emit("box-shadow", shadow_layers);
+    };
     const base = try color.fromTheme(ctx.arena, ctx.config, parts.name) orelse
         (if (ctx.class.arbitrary) parts.name else color.keyword(parts.name) orelse return false);
     // Has to replace the shadow whose color it changes.
@@ -57,8 +57,14 @@ pub fn boxShadow(ctx: *Context) Error!bool {
     return ctx.emit("--tc-shadow", "var(--tc-shadow-colored)");
 }
 
-/// The shadow with each `rgb()` replaced by the color variable.
-fn colorable(ctx: *const Context, shadow: []const u8) Error![]const u8 {
+fn putShadow(ctx: *Context, shadow: []const u8) Error!void {
+    try ctx.put("--tc-shadow", shadow);
+    try ctx.put("--tc-shadow-colored", try recolor(ctx, shadow, "", "var(--tc-shadow-color)"));
+}
+
+/// The shadow with each `rgb()` replaced by `replacement`, or wrapped in the
+/// variable called `variable` if it has one.
+fn recolor(ctx: *const Context, shadow: []const u8, variable: []const u8, replacement: ?[]const u8) Error![]const u8 {
     var out: std.ArrayList(u8) = .empty;
     var rest = shadow;
     while (std.mem.find(u8, rest, "rgb")) |start| {
@@ -70,7 +76,8 @@ fn colorable(ctx: *const Context, shadow: []const u8) Error![]const u8 {
         };
         const close = std.mem.findScalarPos(u8, after, open, ')') orelse break;
         try out.appendSlice(ctx.arena, rest[0..start]);
-        try out.appendSlice(ctx.arena, "var(--tc-shadow-color)");
+        const found = replacement orelse rest[start .. start + 3 + close + 1];
+        if (variable.len > 0) try out.print(ctx.arena, "var({s}, {s})", .{ variable, found }) else try out.appendSlice(ctx.arena, found);
         rest = after[close + 1 ..];
     }
     try out.appendSlice(ctx.arena, rest);
@@ -94,8 +101,9 @@ pub fn insetShadow(ctx: *Context) Error!bool {
     }
     if (!ctx.is("inset") or ctx.class.arbitrary) return false;
     if (std.mem.cutPrefix(u8, text, "shadow-")) |token| {
-        if (inset_geometry.get(token)) |geometry|
-            return insetShadowLayer(ctx, try ctx.print("{s} var(--tc-inset-shadow-color, rgb(0 0 0 / 0.05))", .{geometry}));
+        const parts = color.split(token, false) orelse return false;
+        if (inset_geometry.get(parts.name)) |geometry|
+            return insetShadowLayer(ctx, try ctx.print("{s} var(--tc-inset-shadow-color, {s})", .{ geometry, try shade(ctx, parts, "rgb(0 0 0 / 0.05)") }));
         if (std.mem.eql(u8, token, "none")) return insetShadowLayer(ctx, "inset " ++ no_shadow);
         return ctx.maybe("--tc-inset-shadow-color", try ctx.colorValue(token));
     }
@@ -103,6 +111,11 @@ pub fn insetShadow(ctx: *Context) Error!bool {
     const token = std.mem.cutPrefix(u8, text, "ring-") orelse return false;
     if (numbers.isDecimal(token)) return insetRingLayer(ctx, try ctx.print("{s}px", .{token}));
     return ctx.maybe("--tc-inset-ring-color", try ctx.colorValue(token));
+}
+
+/// Black at the opacity asked for, or `usual`.
+fn shade(ctx: *const Context, parts: color.Split, usual: []const u8) Error![]const u8 {
+    return if (parts.opacity) |alpha| try color.applyOpacity(ctx.arena, "#000", alpha) else usual;
 }
 
 fn insetShadowLayer(ctx: *Context, shadow: []const u8) Error!bool {
@@ -197,15 +210,18 @@ pub fn outline(ctx: *Context) Error!bool {
 }
 
 const text_shadows: StringMap = .initComptime(.{
-    .{ "sm", "0 1px 2px" }, .{ "DEFAULT", "0 1px 3px" }, .{ "md", "0 4px 6px" }, .{ "lg", "0 10px 15px" }, .{ "xl", "0 20px 25px" },
+    .{ "2xs", "0 1px 0" }, .{ "xs", "0 1px 1px" }, .{ "sm", "0 1px 2px" }, .{ "DEFAULT", "0 1px 3px" }, .{ "md", "0 4px 6px" }, .{ "lg", "0 10px 15px" }, .{ "xl", "0 20px 25px" },
 });
 
 pub fn textShadow(ctx: *Context) Error!bool {
     if (!ctx.is("text-shadow")) return false;
     const text = ctx.value() orelse "DEFAULT";
     if (std.mem.eql(u8, text, "none")) return ctx.emit("text-shadow", "none");
-    if (text_shadows.get(text)) |offsets|
-        return ctx.emitFormat("text-shadow", "{s} var(--tc-text-shadow-color, rgba(0, 0, 0, 0.05))", .{offsets});
+    if (!ctx.class.arbitrary) {
+        const parts = color.split(text, false) orelse return false;
+        if (text_shadows.get(parts.name)) |offsets|
+            return ctx.emitFormat("text-shadow", "{s} var(--tc-text-shadow-color, {s})", .{ offsets, try shade(ctx, parts, "rgba(0, 0, 0, 0.05)") });
+    }
     if (ctx.class.arbitrary and hasSpace(text)) return ctx.emit("text-shadow", text);
     return ctx.maybe("--tc-text-shadow-color", try ctx.colorValue(text));
 }
@@ -256,11 +272,17 @@ pub fn filter(ctx: *Context) Error!bool {
     }
     if (ctx.is("drop-shadow")) {
         const text = ctx.value() orelse "DEFAULT";
-        if (drop_shadows.get(text)) |shadow| return emitFilter(ctx, "drop-shadow", shadow);
-        if (ctx.class.arbitrary and (hasSpace(text) or !color.isLiteral(text)))
+        if (!ctx.class.arbitrary) {
+            const parts = color.split(text, false) orelse return false;
+            if (drop_shadows.get(parts.name)) |shadow| {
+                const replacement = if (parts.opacity) |alpha| try color.applyOpacity(ctx.arena, "#000", alpha) else null;
+                return emitFilter(ctx, "drop-shadow", try recolor(ctx, shadow, "--tc-drop-shadow-color", replacement));
+            }
+        }
+        if (ctx.class.arbitrary and (hasSpace(text) or ctx.kind(text) != .color and !color.isLiteral(text)))
             return emitFilter(ctx, "drop-shadow", try ctx.print("drop-shadow({s})", .{text}));
         if (std.mem.eql(u8, text, "auto")) return false;
-        return ctx.maybe("--tc-drop-shadow-color", if (ctx.class.arbitrary) text else try ctx.colorValue(text));
+        return ctx.maybe("--tc-drop-shadow-color", try ctx.colorValue(text));
     }
     return emitFilter(ctx, ctx.class.utility, try filterFunction(ctx, ctx.class.utility, false) orelse return false);
 }
