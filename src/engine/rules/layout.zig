@@ -54,6 +54,10 @@ const inset_properties: std.StaticStringMap([]const []const u8) = .initComptime(
     .{ "left", &.{"left"} },
     .{ "start", &.{"inset-inline-start"} },
     .{ "end", &.{"inset-inline-end"} },
+    .{ "inset-s", &.{"inset-inline-start"} },
+    .{ "inset-e", &.{"inset-inline-end"} },
+    .{ "inset-bs", &.{"inset-block-start"} },
+    .{ "inset-be", &.{"inset-block-end"} },
 });
 const inset_names: StringMap = .initComptime(.{ .{ "full", "100%" }, .{ "auto", "auto" } });
 

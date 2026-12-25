@@ -21,6 +21,8 @@ const spacing_properties: PropertyMap = .initComptime(.{
     .{ "pl", &.{"padding-left"} },
     .{ "ps", &.{"padding-inline-start"} },
     .{ "pe", &.{"padding-inline-end"} },
+    .{ "pbs", &.{"padding-block-start"} },
+    .{ "pbe", &.{"padding-block-end"} },
     .{ "m", &.{"margin"} },
     .{ "mx", &.{ "margin-left", "margin-right" } },
     .{ "my", &.{ "margin-top", "margin-bottom" } },
@@ -30,6 +32,8 @@ const spacing_properties: PropertyMap = .initComptime(.{
     .{ "ml", &.{"margin-left"} },
     .{ "ms", &.{"margin-inline-start"} },
     .{ "me", &.{"margin-inline-end"} },
+    .{ "mbs", &.{"margin-block-start"} },
+    .{ "mbe", &.{"margin-block-end"} },
 });
 
 pub fn spacing(ctx: *Context) Error!bool {
@@ -172,6 +176,8 @@ const border_sides: std.StaticStringMap(Side) = .initComptime(.{
     .{ "y", Side{ .widths = &.{ "border-top-width", "border-bottom-width" }, .colors = &.{ "border-top-color", "border-bottom-color" } } },
     .{ "s", Side{ .widths = &.{"border-inline-start-width"}, .colors = &.{"border-inline-start-color"} } },
     .{ "e", Side{ .widths = &.{"border-inline-end-width"}, .colors = &.{"border-inline-end-color"} } },
+    .{ "bs", Side{ .widths = &.{"border-block-start-width"}, .colors = &.{"border-block-start-color"} } },
+    .{ "be", Side{ .widths = &.{"border-block-end-width"}, .colors = &.{"border-block-end-color"} } },
 });
 
 pub fn borderWidth(ctx: *Context) Error!bool {

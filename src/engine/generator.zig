@@ -573,9 +573,16 @@ const axes = [_][]const u8{
 };
 /// Set part of what those set.
 const sides = [_][]const u8{
-    "mt",         "mr",         "mb",         "ml",         "ms",         "me",         "pt",         "pr",         "pb",              "pl",              "ps",        "pe",        "top",       "right",     "bottom",    "left",
-    "start",      "end",        "border-t",   "border-r",   "border-b",   "border-l",   "border-s",   "border-e",   "scroll-mt",       "scroll-mr",       "scroll-mb", "scroll-ml", "scroll-pt", "scroll-pr", "scroll-pb", "scroll-pl",
-    "rounded-tl", "rounded-tr", "rounded-bl", "rounded-br", "rounded-ss", "rounded-se", "rounded-es", "rounded-ee", "space-x-reverse", "space-y-reverse",
+    "scroll-ms",  "scroll-me",  "scroll-mbs", "scroll-mbe", "scroll-ps",       "scroll-pe",
+    "scroll-pbs", "scroll-pbe", "inset-s",    "inset-e",    "inset-bs",        "inset-be",
+    "border-bs",  "border-be",  "pbs",        "pbe",        "mbs",             "mbe",
+    "mt",         "mr",         "mb",         "ml",         "ms",              "me",
+    "pt",         "pr",         "pb",         "pl",         "ps",              "pe",
+    "top",        "right",      "bottom",     "left",       "start",           "end",
+    "border-t",   "border-r",   "border-b",   "border-l",   "border-s",        "border-e",
+    "scroll-mt",  "scroll-mr",  "scroll-mb",  "scroll-ml",  "scroll-pt",       "scroll-pr",
+    "scroll-pb",  "scroll-pl",  "rounded-tl", "rounded-tr", "rounded-bl",      "rounded-br",
+    "rounded-ss", "rounded-se", "rounded-es", "rounded-ee", "space-x-reverse", "space-y-reverse",
 };
 
 fn rank(parsed: *const types.ParsedClass) i8 {

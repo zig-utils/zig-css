@@ -32,6 +32,14 @@ const scroll_properties: std.StaticStringMap([]const []const u8) = .initComptime
     .{ "scroll-pr", &.{"scroll-padding-right"} },
     .{ "scroll-pb", &.{"scroll-padding-bottom"} },
     .{ "scroll-pl", &.{"scroll-padding-left"} },
+    .{ "scroll-ms", &.{"scroll-margin-inline-start"} },
+    .{ "scroll-me", &.{"scroll-margin-inline-end"} },
+    .{ "scroll-mbs", &.{"scroll-margin-block-start"} },
+    .{ "scroll-mbe", &.{"scroll-margin-block-end"} },
+    .{ "scroll-ps", &.{"scroll-padding-inline-start"} },
+    .{ "scroll-pe", &.{"scroll-padding-inline-end"} },
+    .{ "scroll-pbs", &.{"scroll-padding-block-start"} },
+    .{ "scroll-pbe", &.{"scroll-padding-block-end"} },
 });
 
 pub fn scrollSpacing(ctx: *Context) Error!bool {

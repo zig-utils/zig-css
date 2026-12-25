@@ -861,6 +861,8 @@ pub const opacity_utilities = [_][]const u8{
     "border-y",
     "border-s",
     "border-e",
+    "border-bs",
+    "border-be",
     "inset-shadow",
     "inset-ring",
     "text-shadow",
