@@ -174,7 +174,10 @@ const Printer = struct {
                 try self.text("]");
             },
             .whitespace => try self.text(" "),
-            .operator => |value| try self.text(value),
+            .operator => |value| {
+                try self.text(value);
+                if (tokenizer.needsNewline(value)) try self.text("\n");
+            },
             .raw => |value| try self.raw(value),
             .comment => |value| {
                 if (!keepsComment(self.options, value)) return;
@@ -227,10 +230,14 @@ const Printer = struct {
     fn values(self: *Printer, children: ast.List, place: Place) Error!void {
         for (children, 0..) |child, i| {
             if (child.data == .whitespace) {
-                if (i == 0 or i + 1 == children.len) continue;
+                if (i == 0 or i + 1 == children.len or std.mem.endsWith(u8, self.out.items, "\n")) continue;
                 if (self.isTight(children[i - 1], place, .after) or self.isTight(children[i + 1], place, .before)) continue;
             }
+            const start = self.out.items.len;
             try self.node(child);
+            // `0px.5px` must not become `0.5px`, nor `a/**/b` become `ab`.
+            const printed = self.out.items[start..];
+            if (i > 0 and printed.len > 0 and tokenizer.joins(self.out.items[start - 1], printed)) try self.out.insert(self.gpa, start, ' ');
         }
     }
 
@@ -258,9 +265,11 @@ const Printer = struct {
                 .eof => return,
                 .whitespace, .comment => spaced = true,
                 else => {
-                    if (spaced) try self.text(" ");
+                    if (spaced and !std.mem.endsWith(u8, self.out.items, "\n")) try self.text(" ");
                     spaced = false;
-                    try self.text(token.slice(value));
+                    const word = token.slice(value);
+                    try self.text(word);
+                    if (tokenizer.needsNewline(word)) try self.text("\n");
                 },
             }
         }
@@ -473,6 +482,9 @@ test "selectors keep their meaning" {
 }
 
 test "broken input is kept" {
+    try expectMinified("a{b:c\\\n}d{e:f \\\n g}", "a{b:c\\\n}d{e:f \\\ng}");
+    try expectMinified("a{content:'x\\\r\ny'}d{e:f}", "a{content:'x\\\r\ny'}d{e:f}");
+    try expectMinified("a{b:0px/**/.5px 1/**/--x}", "a{b:0 .5px 1 --x}");
     try expectMinified("a{b;c:d", "a{b;c:d}");
     try expectMinified("}a{b:c}", "a{b:c}");
     try expectMinified("a{content:'x", "a{content:\"x\"}");

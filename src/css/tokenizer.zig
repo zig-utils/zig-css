@@ -73,7 +73,7 @@ pub fn complete(arena: std.mem.Allocator, source: []const u8) std.mem.Allocator.
     const escaping = endsInBackslash(text);
     const ending: []const u8 = switch (last.kind) {
         .comment => if (text.len >= 4 and std.mem.endsWith(u8, text, "*/")) "" else "*/",
-        .string => if (text.len >= 2 and text[text.len - 1] == text[0] and !endsInBackslash(text[0 .. text.len - 1])) "" else text[0..1],
+        .string => if (isClosedString(text)) "" else text[0..1],
         .url => if (std.mem.endsWith(u8, text, ")") and !endsInBackslash(text[0 .. text.len - 1])) "" else if (escaping) replacement ++ ")" else ")",
         .bad_url => if (std.mem.endsWith(u8, text, ")")) "" else ")",
         else => if (escaping) replacement else "",
@@ -92,6 +92,22 @@ const replacement = "\u{FFFD}";
 fn endsInBackslash(text: []const u8) bool {
     const slashes = text.len - std.mem.trimEnd(u8, text, "\\").len;
     return slashes % 2 == 1;
+}
+
+/// Whether the string `text`, which starts with its quote, also ends with it.
+fn isClosedString(text: []const u8) bool {
+    return text.len >= 2 and text[text.len - 1] == text[0] and !endsInBackslash(text[0 .. text.len - 1]);
+}
+
+/// Whether only the end of the line kept what follows `word`, a single token,
+/// from becoming part of it: a string without its closing quote, or a backslash.
+pub fn needsNewline(word: []const u8) bool {
+    if (word.len == 0) return false;
+    return switch (word[0]) {
+        '"', '\'' => !isClosedString(word),
+        '\\' => word.len == 1,
+        else => false,
+    };
 }
 
 /// Whether `text` can stand inside a declaration or a selector without
@@ -114,7 +130,7 @@ pub fn isSelfContained(text: []const u8) bool {
             },
             .semicolon => if (open.items.len == 0) return false else continue,
             .bad_string, .bad_url => return false,
-            .string => if (word.len < 2 or word[word.len - 1] != word[0] or endsInBackslash(word[0 .. word.len - 1])) return false else continue,
+            .string => if (!isClosedString(word)) return false else continue,
             .url => if (!std.mem.endsWith(u8, word, ")") or endsInBackslash(word[0 .. word.len - 1])) return false else continue,
             .comment => if (word.len < 4 or !std.mem.endsWith(u8, word, "*/")) return false else continue,
             else => if (endsInBackslash(word)) return false else continue,
@@ -326,6 +342,22 @@ pub fn spaceLength(text: []const u8) usize {
 
 pub fn isWhitespace(c: u8) bool {
     return c == ' ' or c == '\t' or c == '\n' or c == '\r' or c == 0x0c;
+}
+
+/// Whether text that ends in `a` has to be kept apart from `b`, so that they
+/// are not read as one token.
+pub fn joins(a: u8, b: []const u8) bool {
+    if (std.ascii.isDigit(a)) {
+        if (b[0] == '.' or b[0] == '%') return true;
+        // As in `U+25-50`; `1--x` would be a dimension.
+        if (b[0] == '-' and b.len > 1 and std.ascii.isDigit(b[1])) return false;
+    }
+    return isName(a) and (isName(b[0]) or b[0] == '(');
+}
+
+test joins {
+    try std.testing.expect(joins('0', ".5px") and joins('a', "b") and joins('1', "--x") and joins('a', "("));
+    try std.testing.expect(!joins('5', "-50") and !joins(')', "a") and !joins('a', ","));
 }
 
 fn isNameStart(c: u8) bool {
