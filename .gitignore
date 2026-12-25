@@ -2,6 +2,7 @@
 zig-cache/
 zig-out/
 .zig-cache/
+zig-pkg/
 
 # Editor files
 .vscode/
@@ -27,7 +28,6 @@ coverage/
 
 # Cache
 .cache/
-/.zig-css-cache
 
 # Toolchain installed by `pantry install`
 pantry
