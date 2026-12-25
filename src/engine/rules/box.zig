@@ -48,35 +48,52 @@ const content_sizes = .{
     .{ "full", "100%" },       .{ "auto", "auto" },       .{ "min", "min-content" },
     .{ "max", "max-content" }, .{ "fit", "fit-content" },
 };
-const width_sizes: StringMap = .initComptime(content_sizes ++ .{
-    .{ "screen", "100vw" }, .{ "svw", "100svw" }, .{ "lvw", "100lvw" }, .{ "dvw", "100dvw" },
-});
-const height_sizes: StringMap = .initComptime(content_sizes ++ .{
-    .{ "screen", "100vh" }, .{ "svh", "100svh" }, .{ "lvh", "100lvh" }, .{ "dvh", "100dvh" },
-});
-const both_sizes: StringMap = .initComptime(content_sizes);
+/// Each works in both directions: a square may be as wide as the screen is high.
+const viewport_sizes = .{
+    .{ "svw", "100svw" }, .{ "lvw", "100lvw" }, .{ "dvw", "100dvw" },
+    .{ "svh", "100svh" }, .{ "lvh", "100lvh" }, .{ "dvh", "100dvh" },
+};
+const width_sizes: StringMap = .initComptime(content_sizes ++ viewport_sizes ++ .{.{ "screen", "100vw" }});
+const height_sizes: StringMap = .initComptime(content_sizes ++ viewport_sizes ++ .{ .{ "screen", "100vh" }, .{ "lh", "1lh" } });
+const both_sizes: StringMap = .initComptime(content_sizes ++ viewport_sizes);
 
 pub fn sizing(ctx: *Context) Error!bool {
     const text = ctx.value() orelse return false;
     // `w-[1/2]` is the fraction, not an invalid length.
     const fraction = if (ctx.class.arbitrary) try numbers.fractionToPercent(ctx.arena, text) else null;
-    if (ctx.is("w")) return ctx.maybe("width", fraction orelse try ctx.size(text, width_sizes));
-    if (ctx.is("h")) return ctx.maybe("height", fraction orelse try ctx.size(text, height_sizes));
+    if (ctx.is("w") or ctx.is("inline")) {
+        const width = fraction orelse try ctx.size(text, width_sizes) orelse ctx.theme.containers.get(text);
+        return ctx.maybe(if (ctx.is("w")) "width" else "inline-size", width);
+    }
+    if (ctx.is("h") or ctx.is("block"))
+        return ctx.maybe(if (ctx.is("h")) "height" else "block-size", fraction orelse try ctx.size(text, height_sizes));
     if (ctx.is("size")) return ctx.emitAll(&.{ "width", "height" }, try ctx.size(text, both_sizes));
     return false;
 }
 
+const Limit = struct { property: []const u8, horizontal: bool, lower: bool };
+
+const limits: std.StaticStringMap(Limit) = .initComptime(.{
+    .{ "min-w", Limit{ .property = "min-width", .horizontal = true, .lower = true } },
+    .{ "max-w", Limit{ .property = "max-width", .horizontal = true, .lower = false } },
+    .{ "min-h", Limit{ .property = "min-height", .horizontal = false, .lower = true } },
+    .{ "max-h", Limit{ .property = "max-height", .horizontal = false, .lower = false } },
+    .{ "min-inline", Limit{ .property = "min-inline-size", .horizontal = true, .lower = true } },
+    .{ "max-inline", Limit{ .property = "max-inline-size", .horizontal = true, .lower = false } },
+    .{ "min-block", Limit{ .property = "min-block-size", .horizontal = false, .lower = true } },
+    .{ "max-block", Limit{ .property = "max-block-size", .horizontal = false, .lower = false } },
+});
+
 pub fn minMaxSizing(ctx: *Context) Error!bool {
+    const limit = limits.get(ctx.class.utility) orelse return false;
     const text = ctx.value() orelse return false;
-    const screen_height = std.mem.eql(u8, text, "screen");
-    if (ctx.is("min-w")) return ctx.maybe("min-width", try ctx.size(text, tables.min_max_sizes));
-    if (ctx.is("max-w")) {
-        if (std.mem.eql(u8, text, "prose")) return ctx.emit("max-width", "65ch");
-        return ctx.maybe("max-width", try ctx.size(text, tables.min_max_sizes));
+    if (limit.lower and std.mem.eql(u8, text, "auto")) return ctx.emit(limit.property, "auto");
+    if (limit.horizontal and !limit.lower) {
+        if (std.mem.eql(u8, text, "prose")) return ctx.emit(limit.property, "65ch");
+        if (std.mem.cutPrefix(u8, text, "screen-")) |name| return ctx.maybe(limit.property, ctx.theme.screens.get(name));
     }
-    if (ctx.is("min-h")) return ctx.maybe("min-height", if (screen_height) "100vh" else try ctx.size(text, tables.min_max_sizes));
-    if (ctx.is("max-h")) return ctx.maybe("max-height", if (screen_height) "100vh" else try ctx.size(text, tables.min_max_sizes));
-    return false;
+    if (!limit.horizontal and std.mem.eql(u8, text, "screen")) return ctx.emit(limit.property, "100vh");
+    return ctx.maybe(limit.property, try ctx.size(text, tables.min_max_sizes));
 }
 
 /// `space-*` and `divide-*` style every child but the first.

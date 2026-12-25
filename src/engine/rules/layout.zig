@@ -124,6 +124,10 @@ pub fn columns(ctx: *Context) Error!bool {
     return false;
 }
 
+const basis_names: StringMap = .initComptime(.{
+    .{ "full", "100%" }, .{ "auto", "auto" }, .{ "content", "content" }, .{ "min", "min-content" }, .{ "max", "max-content" }, .{ "fit", "fit-content" },
+});
+
 const flex_values: StringMap = .initComptime(.{
     .{ "flex-1", "1 1 0%" }, .{ "flex-auto", "1 1 auto" }, .{ "flex-initial", "0 1 auto" }, .{ "flex-none", "none" },
 });
@@ -142,7 +146,7 @@ pub fn flex(ctx: *Context) Error!bool {
     }
     if (ctx.is("grow") or ctx.is("shrink"))
         return (ctx.class.arbitrary or numbers.isDecimal(present)) and try ctx.emit(if (ctx.is("grow")) "flex-grow" else "flex-shrink", present);
-    if (ctx.is("basis")) return ctx.maybe("flex-basis", try ctx.size(present, inset_names));
+    if (ctx.is("basis")) return ctx.maybe("flex-basis", try ctx.size(present, basis_names) orelse ctx.theme.containers.get(present));
     if (ctx.is("order")) {
         if (std.mem.eql(u8, present, "first")) return ctx.emit("order", "-9999");
         if (std.mem.eql(u8, present, "last")) return ctx.emit("order", "9999");
