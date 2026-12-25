@@ -24,6 +24,13 @@ pub fn parseDeclarations(arena: Allocator, source: []const u8) Error!*Node {
     return parser.node(.{ .declaration_list = children }, 0, @intCast(source.len));
 }
 
+/// Parse a list of selectors, relative ones included. Null when it is not one.
+pub fn parseSelector(arena: Allocator, source: []const u8) Error!?*Node {
+    var parser: Parser = try .init(arena, source);
+    const last = parser.trimmed(parser.tokens.len - 1);
+    return if (last == 0) null else parser.selectorList(last);
+}
+
 const selector_functions: std.StaticStringMap(void) = .initComptime(.{
     .{"is"},   .{"not"},          .{"where"},   .{"has"}, .{"matches"}, .{"-moz-any"}, .{"-webkit-any"},
     .{"host"}, .{"host-context"}, .{"slotted"}, .{"cue"},
@@ -435,6 +442,7 @@ const Parser = struct {
     }
 
     fn pseudoArguments(self: *Parser, name: []const u8, last: usize) Error!?ast.List {
+        if (std.ascii.eqlIgnoreCase(name, "nth-child") or std.ascii.eqlIgnoreCase(name, "nth-last-child")) return self.nthArguments(last);
         if (!selector_functions.has(name)) return try self.enclosed(.right_paren, last);
         var depth: usize = 0;
         const close = for (self.tokens[self.index..last], self.index..) |current, i| switch (current.kind) {
@@ -448,6 +456,22 @@ const Parser = struct {
         const list = try self.selectorList(self.trimmed(close)) orelse return null;
         self.index = close + 1;
         return try self.arena.dupe(*Node, &.{list});
+    }
+
+    /// `2n + 1`, or `2n + 1 of .a, .b`.
+    fn nthArguments(self: *Parser, last: usize) Error!?ast.List {
+        var children: Nodes = .empty;
+        while (self.index < last and self.kind() != .right_paren) {
+            const is_of = self.kind() == .ident and std.ascii.eqlIgnoreCase(self.text(self.token()), "of");
+            try self.addValue(&children, last);
+            if (!is_of) continue;
+            try children.append(self.arena, try self.node(.whitespace, self.previousEnd(), self.previousEnd()));
+            const list = try self.pseudoArguments("is", last) orelse return null;
+            try children.appendSlice(self.arena, list);
+            return children.items;
+        }
+        if (self.index < last) self.index += 1;
+        return children.items;
     }
 
     fn trimmed(self: *const Parser, end: usize) usize {
