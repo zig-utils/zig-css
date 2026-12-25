@@ -82,24 +82,27 @@ pub fn gradientStops(ctx: *Context) Error!bool {
     const Stop = enum { from, via, to };
     const stop = std.meta.stringToEnum(Stop, ctx.class.utility) orelse return false;
     const text = ctx.value() orelse return false;
+    if (stop == .via and std.mem.eql(u8, text, "none")) return ctx.emit("--tc-gradient-via", "initial");
+    if (isStopPosition(ctx, text)) return ctx.emit(switch (stop) {
+        .from => "--tc-gradient-from-position",
+        .via => "--tc-gradient-via-position",
+        .to => "--tc-gradient-to-position",
+    }, text);
     const found = try stopColor(ctx, text) orelse return false;
-    const pair = "var(--tc-gradient-from), var(--tc-gradient-to)";
     switch (stop) {
-        .from => {
-            try ctx.put("--tc-gradient-from", found);
-            try ctx.put("--tc-gradient-to", "rgb(255 255 255 / 0)");
-            try ctx.put("--tc-gradient-stops", pair);
-        },
-        .via => {
-            try ctx.put("--tc-gradient-to", "rgb(255 255 255 / 0)");
-            try ctx.put("--tc-gradient-stops", try ctx.print("var(--tc-gradient-from), {s}, var(--tc-gradient-to)", .{found}));
-        },
-        .to => {
-            try ctx.put("--tc-gradient-to", found);
-            try ctx.put("--tc-gradient-stops", pair);
-        },
+        .from => try ctx.put("--tc-gradient-from", found),
+        // Brings its comma along, so that nothing is left of it when unset.
+        .via => try ctx.put("--tc-gradient-via", try ctx.print("{s} var(--tc-gradient-via-position, ),", .{found})),
+        .to => try ctx.put("--tc-gradient-to", found),
     }
-    return true;
+    return ctx.emit("--tc-gradient-stops", "var(--tc-gradient-from, transparent) var(--tc-gradient-from-position, ), " ++
+        "var(--tc-gradient-via, ) var(--tc-gradient-to, transparent) var(--tc-gradient-to-position, )");
+}
+
+fn isStopPosition(ctx: *const Context, text: []const u8) bool {
+    if (!ctx.class.arbitrary) return numbers.isPercentage(text);
+    if (ctx.class.type_hint) |hint| return context.oneOf(hint, &.{ "length", "percentage", "position" });
+    return numbers.leadingFloat(text) != null or std.mem.startsWith(u8, text, "calc(");
 }
 
 fn stopColor(ctx: *const Context, text: []const u8) Error!?[]const u8 {
@@ -126,15 +129,32 @@ fn interpolation(ctx: *const Context, modifier: []const u8) Error!?[]const u8 {
     return null;
 }
 
+/// `bg-linear-[25deg,red,blue]` is a whole gradient, `bg-radial-[at_50%_75%]`
+/// only where one starts.
+fn arbitraryGradient(ctx: *Context, function: []const u8, text: []const u8) Error!bool {
+    var depth: usize = 0;
+    const whole = for (text) |c| switch (c) {
+        '(' => depth += 1,
+        ')' => depth -|= 1,
+        ',' => if (depth == 0) break true,
+        else => {},
+    } else false;
+    return ctx.emitFormat("background-image", "{s}({s}{s})", .{ function, text, if (whole) "" else ", var(--tc-gradient-stops)" });
+}
+
 /// `bg-linear-45`, `bg-gradient-to-r/oklch`, `bg-radial/srgb`, `bg-conic-90`.
 pub fn gradients(ctx: *Context) Error!bool {
     const text = ctx.value() orelse return false;
     if (ctx.is("bg-linear") or ctx.is("bg-gradient")) {
         if (std.mem.cutPrefix(u8, text, "to-")) |direction|
             return ctx.emitFormat("background-image", "linear-gradient({s}, var(--tc-gradient-stops))", .{directions.get(direction) orelse return false});
-        if (ctx.class.arbitrary) return ctx.emitFormat("background-image", "linear-gradient({s}, var(--tc-gradient-stops))", .{text});
+        if (ctx.class.arbitrary) return arbitraryGradient(ctx, "linear-gradient", text);
         if (!numbers.isSignedDecimal(text)) return false;
         return ctx.emitFormat("background-image", "linear-gradient({s}deg, var(--tc-gradient-stops))", .{text});
+    }
+    if (ctx.class.arbitrary) {
+        if (ctx.is("bg-radial")) return arbitraryGradient(ctx, "radial-gradient", text);
+        if (ctx.is("bg-conic")) return arbitraryGradient(ctx, "conic-gradient", text);
     }
     if (!ctx.is("bg") or ctx.class.arbitrary or std.mem.findScalar(u8, text, '(') != null) return false;
 
