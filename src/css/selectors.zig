@@ -14,6 +14,7 @@
 
 const std = @import("std");
 const ast = @import("ast.zig");
+const tokenizer = @import("tokenizer.zig");
 const Node = ast.Node;
 const Parts = []const *const Node;
 
@@ -397,14 +398,15 @@ fn unescape(escaped: []const u8, index: *usize, buffer: *[4]u8) []const u8 {
     var end = start + 1;
     while (end < escaped.len and end < start + 7 and std.ascii.isHex(escaped[end])) end += 1;
     if (end == start + 1) {
-        index.* += 1;
         // An escaped newline continues the string.
-        return if (escaped[end] == '\n') "" else escaped[end..][0..1];
+        const newline = tokenizer.newlineLength(escaped[end..]);
+        index.* += @max(newline, 1);
+        return if (newline > 0) "" else escaped[end..][0..1];
     }
     const code = std.fmt.parseInt(u21, escaped[start + 1 .. end], 16) catch std.unicode.replacement_character;
     const length = std.unicode.utf8Encode(if (code == 0) std.unicode.replacement_character else code, buffer) catch
         std.unicode.utf8Encode(std.unicode.replacement_character, buffer) catch unreachable;
-    index.* = end + @intFromBool(end < escaped.len and std.ascii.isWhitespace(escaped[end]));
+    index.* = end + tokenizer.spaceLength(escaped[end..]);
     return buffer[0..length];
 }
 

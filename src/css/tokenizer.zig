@@ -212,8 +212,9 @@ pub const Tokenizer = struct {
         while (self.index < self.source.len) {
             const c = self.source[self.index];
             if (c == quote) return self.single(.string);
-            if (c == '\n') return .bad_string;
-            self.index += if (c == '\\' and self.index + 1 < self.source.len) 2 else 1;
+            if (newlineLength(self.source[self.index..]) > 0) return .bad_string;
+            self.index += 1;
+            if (c == '\\' and self.index < self.source.len) self.index += @max(newlineLength(self.source[self.index..]), 1);
         }
         // The end of the file closes a string.
         return .string;
@@ -245,7 +246,7 @@ pub const Tokenizer = struct {
                 while (self.index < self.source.len and isWhitespace(self.source[self.index])) self.index += 1;
                 if (self.at(0) == ')') return self.single(.url);
                 if (self.index < self.source.len) return self.badUrl();
-            } else if (c == '"' or c == '\'' or c == '(') {
+            } else if (c == '"' or c == '\'' or c == '(' or (c == '\\' and newlineLength(self.source[self.index + 1 ..]) > 0)) {
                 return self.badUrl();
             } else {
                 self.index += if (c == '\\' and self.index + 1 < self.source.len) 2 else 1;
@@ -269,13 +270,13 @@ pub const Tokenizer = struct {
                 if (!std.ascii.isHex(self.source[self.index - 1])) continue;
                 var length: usize = 1;
                 while (length < 6 and std.ascii.isHex(self.at(0))) : (length += 1) self.index += 1;
-                if (isWhitespace(self.at(0))) self.index += 1;
+                self.index += spaceLength(self.source[self.index..]);
             } else return;
         }
     }
 
     fn escapes(self: *const Tokenizer, offset: usize) bool {
-        return self.at(offset) == '\\' and self.index + offset + 1 < self.source.len and self.at(offset + 1) != '\n';
+        return self.at(offset) == '\\' and self.index + offset + 1 < self.source.len and newlineLength(self.source[self.index + offset + 1 ..]) == 0;
     }
 
     fn startsIdent(self: *const Tokenizer, offset: usize) bool {
@@ -312,6 +313,17 @@ fn digits(text: []const u8) usize {
     return text.len;
 }
 
+/// How long the line ending at the start of `text` is; 0 when there is none.
+pub fn newlineLength(text: []const u8) usize {
+    if (std.mem.startsWith(u8, text, "\r\n")) return 2;
+    return @intFromBool(text.len > 0 and (text[0] == '\n' or text[0] == '\r' or text[0] == 0x0c));
+}
+
+/// How much of `text` belongs to a numeric escape in front of it: one space.
+pub fn spaceLength(text: []const u8) usize {
+    return @max(newlineLength(text), @intFromBool(text.len > 0 and isWhitespace(text[0])));
+}
+
 pub fn isWhitespace(c: u8) bool {
     return c == ' ' or c == '\t' or c == '\n' or c == '\r' or c == 0x0c;
 }
@@ -328,6 +340,17 @@ fn expectKinds(source: []const u8, expected: []const Kind) !void {
     var tokenizer: Tokenizer = .{ .source = source };
     for (expected) |kind| try std.testing.expectEqual(kind, tokenizer.next().kind);
     try std.testing.expectEqual(.eof, tokenizer.next().kind);
+}
+
+test "line endings" {
+    for ([_][]const u8{ "\n", "\r\n", "\r", "\x0c" }) |newline| {
+        var buffer: [16]u8 = undefined;
+        // A backslash continues a string, and is nothing special elsewhere.
+        try expectKinds(try std.fmt.bufPrint(&buffer, "'a\\{s}b'c", .{newline}), &.{ .string, .ident });
+        try expectKinds(try std.fmt.bufPrint(&buffer, "'a{s}b", .{newline}), &.{ .bad_string, .whitespace, .ident });
+        try expectKinds(try std.fmt.bufPrint(&buffer, "a\\{s}b", .{newline}), &.{ .ident, .delim, .whitespace, .ident });
+        try expectKinds(try std.fmt.bufPrint(&buffer, "\\31{s}b", .{newline}), &.{.ident});
+    }
 }
 
 test "tokens" {

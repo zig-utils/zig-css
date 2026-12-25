@@ -1,6 +1,7 @@
 //! The syntax tree of a stylesheet, and its JSON form.
 
 const std = @import("std");
+const tokenizer = @import("tokenizer.zig");
 
 pub const List = []const *Node;
 
@@ -285,8 +286,9 @@ fn writeUnescaped(json: *std.json.Stringify, text: []const u8) !void {
         while (digits < 6 and i + digits < text.len and std.ascii.isHex(text[i + digits])) digits += 1;
         if (digits == 0) {
             // An escaped newline continues the string.
-            if (text[i] != '\n') try std.json.Stringify.encodeJsonStringChars(text[i .. i + 1], .{}, json.writer);
-            i += 1;
+            const newline = tokenizer.newlineLength(text[i..]);
+            if (newline == 0) try std.json.Stringify.encodeJsonStringChars(text[i .. i + 1], .{}, json.writer);
+            i += @max(newline, 1);
             continue;
         }
         const code = std.fmt.parseInt(u21, text[i .. i + digits], 16) catch std.unicode.replacement_character;
@@ -294,7 +296,7 @@ fn writeUnescaped(json: *std.json.Stringify, text: []const u8) !void {
         const length = std.unicode.utf8Encode(code, &buffer) catch std.unicode.utf8Encode(std.unicode.replacement_character, &buffer) catch unreachable;
         try std.json.Stringify.encodeJsonStringChars(buffer[0..length], .{}, json.writer);
         i += digits;
-        if (i < text.len and std.ascii.isWhitespace(text[i])) i += 1;
+        i += tokenizer.spaceLength(text[i..]);
     }
     try json.writer.writeByte('"');
     json.endWriteRaw();
