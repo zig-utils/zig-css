@@ -1,0 +1,8 @@
+{
+  "-top-[10px]/[2]": "",
+  "-translate-x-[calc(-50%-10px)]": ".-translate-x-\\[calc\\(-50\\%-10px\\)\\] {\ntransform: translateX(calc(calc(-50% - 10px) * -1));\n}",
+  "[animation:pulse_1.4s_ease-in-out_infinite]": ".\\[animation\\:pulse_1\\.4s_ease-in-out_infinite\\] {\nanimation: pulse 1.4s ease-in-out infinite;\n}\n@keyframes pulse {\n0%, 100% { opacity: 1; }\n50% { opacity: .5; }\n}",
+  "[animation:spin_1s_linear_infinite]": ".\\[animation\\:spin_1s_linear_infinite\\] {\nanimation: spin 1s linear infinite;\n}\n@keyframes spin {\nfrom { transform: rotate(0deg); }\nto { transform: rotate(360deg); }\n}",
+  "bg-[#${i.toString(16).padStart(6,": "",
+  "leading-3": ".leading-3 {\nline-height: 0.75rem;\n}"
+}
