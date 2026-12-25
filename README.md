@@ -61,6 +61,9 @@ zig-css build
 <!-- Arbitrary values, properties and variants -->
 <div class="w-[calc(100%-2rem)] bg-[#1da1f2]/50 [mask-type:luminance] [&>p]:mt-4">
 
+<!-- (--x) is short for [var(--x)], as a value or as an opacity -->
+<div class="bg-(--brand) p-(--gap) text-black/(--dim)">
+
 <!-- Container queries, negative values, important -->
 <div class="@container"><p class="@md:flex -mt-4 p-0!">
 ```
@@ -80,8 +83,9 @@ zig-css build
 | `parse <file>` | Print its syntax tree as JSON |
 | `format <file>` | Print it with uniform spacing, on one line |
 
-`zig-css <command> --help` lists the options. A `-` in place of a file reads
-standard input. Progress goes to standard output, warnings and errors to
+`zig-css <command> --help` lists the options. `minify`, `parse` and `format`
+print their result, or write it with `--output <path>`; a `-` in place of a file
+reads standard input. Progress goes to standard output, warnings and errors to
 standard error; the exit code is 1 when something failed and 2 when the command
 line was wrong.
 
