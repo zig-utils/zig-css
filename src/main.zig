@@ -20,10 +20,18 @@ pub fn main(init: std.process.Init) !u8 {
         .err = &err.interface,
     };
     const code = commands.run(&ctx, words[@min(1, words.len)..]) catch |failure| code: {
-        try ctx.err.print("❌ {t}\n", .{failure});
+        // Why writing failed is told below.
+        if (failure != error.WriteFailed) try ctx.err.print("❌ {t}\n", .{failure});
         break :code 1;
     };
-    try ctx.out.flush();
+    ctx.out.flush() catch {
+        const reason = out.err orelse error.Unexpected;
+        // Whoever reads the output, such as `head`, has seen enough.
+        if (reason == error.BrokenPipe) return 0;
+        try ctx.err.print("❌ Could not write the output: {t}\n", .{reason});
+        try ctx.err.flush();
+        return 1;
+    };
     try ctx.err.flush();
     return code;
 }
