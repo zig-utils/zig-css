@@ -1,0 +1,252 @@
+//! CSS tokens, as CSS Syntax Level 3 defines them. Tokens are slices of the
+//! source; nothing is allocated.
+
+const std = @import("std");
+
+pub const Kind = enum {
+    ident,
+    function,
+    at_keyword,
+    hash,
+    string,
+    bad_string,
+    /// `url(...)` without quotes.
+    url,
+    bad_url,
+    delim,
+    number,
+    percentage,
+    dimension,
+    whitespace,
+    comment,
+    colon,
+    semicolon,
+    comma,
+    left_square,
+    right_square,
+    left_paren,
+    right_paren,
+    left_curly,
+    right_curly,
+    cdo,
+    cdc,
+    eof,
+};
+
+pub const Token = struct {
+    kind: Kind,
+    start: u32,
+    end: u32,
+
+    pub fn slice(self: Token, source: []const u8) []const u8 {
+        return source[self.start..self.end];
+    }
+};
+
+pub const Tokenizer = struct {
+    source: []const u8,
+    index: usize = 0,
+
+    pub fn next(self: *Tokenizer) Token {
+        const start = self.index;
+        const kind = self.scan();
+        return .{ .kind = kind, .start = @intCast(start), .end = @intCast(self.index) };
+    }
+
+    fn at(self: *const Tokenizer, offset: usize) u8 {
+        const i = self.index + offset;
+        return if (i < self.source.len) self.source[i] else 0;
+    }
+
+    fn single(self: *Tokenizer, kind: Kind) Kind {
+        self.index += 1;
+        return kind;
+    }
+
+    fn scan(self: *Tokenizer) Kind {
+        const source = self.source;
+        if (self.index >= source.len) return .eof;
+        const c = source[self.index];
+        switch (c) {
+            ' ', '\t', '\n', '\r', 0x0c => {
+                while (self.index < source.len and isWhitespace(source[self.index])) self.index += 1;
+                return .whitespace;
+            },
+            '/' => {
+                if (self.at(1) != '*') return self.single(.delim);
+                self.index = if (std.mem.findPos(u8, source, self.index + 2, "*/")) |end| end + 2 else source.len;
+                return .comment;
+            },
+            '"', '\'' => return self.string(c),
+            '#' => {
+                if (!isName(self.at(1)) and !self.escapes(1)) return self.single(.delim);
+                self.index += 1;
+                self.name();
+                return .hash;
+            },
+            '+', '.' => return if (self.startsNumber()) self.number() else self.single(.delim),
+            '-' => {
+                if (self.startsNumber()) return self.number();
+                if (std.mem.startsWith(u8, source[self.index..], "-->")) {
+                    self.index += 3;
+                    return .cdc;
+                }
+                return if (self.startsIdent(0)) self.identLike() else self.single(.delim);
+            },
+            '<' => {
+                if (!std.mem.startsWith(u8, source[self.index..], "<!--")) return self.single(.delim);
+                self.index += 4;
+                return .cdo;
+            },
+            '@' => {
+                if (!self.startsIdent(1)) return self.single(.delim);
+                self.index += 1;
+                self.name();
+                return .at_keyword;
+            },
+            '\\' => return if (self.escapes(0)) self.identLike() else self.single(.delim),
+            '0'...'9' => return self.number(),
+            ':' => return self.single(.colon),
+            ';' => return self.single(.semicolon),
+            ',' => return self.single(.comma),
+            '[' => return self.single(.left_square),
+            ']' => return self.single(.right_square),
+            '(' => return self.single(.left_paren),
+            ')' => return self.single(.right_paren),
+            '{' => return self.single(.left_curly),
+            '}' => return self.single(.right_curly),
+            else => return if (isNameStart(c)) self.identLike() else self.single(.delim),
+        }
+    }
+
+    fn string(self: *Tokenizer, quote: u8) Kind {
+        self.index += 1;
+        while (self.index < self.source.len) {
+            const c = self.source[self.index];
+            if (c == quote) return self.single(.string);
+            if (c == '\n') return .bad_string;
+            self.index += if (c == '\\' and self.index + 1 < self.source.len) 2 else 1;
+        }
+        // The end of the file closes a string.
+        return .string;
+    }
+
+    fn number(self: *Tokenizer) Kind {
+        self.index += numberLength(self.source[self.index..]);
+        if (self.at(0) == '%') return self.single(.percentage);
+        if (!self.startsIdent(0)) return .number;
+        self.name();
+        return .dimension;
+    }
+
+    fn identLike(self: *Tokenizer) Kind {
+        const start = self.index;
+        self.name();
+        if (self.at(0) != '(') return .ident;
+        const is_url = std.ascii.eqlIgnoreCase(self.source[start..self.index], "url");
+        self.index += 1;
+        if (!is_url) return .function;
+        const rest = std.mem.trimStart(u8, self.source[self.index..], " \t\n\r\x0c");
+        if (rest.len > 0 and (rest[0] == '"' or rest[0] == '\'')) return .function;
+
+        self.index = self.source.len - rest.len;
+        while (self.index < self.source.len) {
+            const c = self.source[self.index];
+            if (c == ')') return self.single(.url);
+            if (isWhitespace(c)) {
+                while (self.index < self.source.len and isWhitespace(self.source[self.index])) self.index += 1;
+                if (self.at(0) == ')') return self.single(.url);
+                if (self.index < self.source.len) return self.badUrl();
+            } else if (c == '"' or c == '\'' or c == '(') {
+                return self.badUrl();
+            } else {
+                self.index += if (c == '\\' and self.index + 1 < self.source.len) 2 else 1;
+            }
+        }
+        return .url;
+    }
+
+    fn badUrl(self: *Tokenizer) Kind {
+        self.index = if (std.mem.findScalarPos(u8, self.source, self.index, ')')) |end| end + 1 else self.source.len;
+        return .bad_url;
+    }
+
+    fn name(self: *Tokenizer) void {
+        while (self.index < self.source.len) {
+            if (isName(self.source[self.index])) {
+                self.index += 1;
+            } else if (self.escapes(0)) {
+                self.index += 2;
+                // `\32 xl`: hex digits take the space after them along.
+                if (!std.ascii.isHex(self.source[self.index - 1])) continue;
+                var length: usize = 1;
+                while (length < 6 and std.ascii.isHex(self.at(0))) : (length += 1) self.index += 1;
+                if (isWhitespace(self.at(0))) self.index += 1;
+            } else return;
+        }
+    }
+
+    fn escapes(self: *const Tokenizer, offset: usize) bool {
+        return self.at(offset) == '\\' and self.index + offset + 1 < self.source.len and self.at(offset + 1) != '\n';
+    }
+
+    fn startsIdent(self: *const Tokenizer, offset: usize) bool {
+        const c = self.at(offset);
+        if (c == '-') return isNameStart(self.at(offset + 1)) or self.at(offset + 1) == '-' or self.escapes(offset + 1);
+        return isNameStart(c) or self.escapes(offset);
+    }
+
+    fn startsNumber(self: *const Tokenizer) bool {
+        return numberLength(self.source[self.index..]) > 0;
+    }
+};
+
+/// How much of `text` is a number, including its sign and exponent.
+pub fn numberLength(text: []const u8) usize {
+    var i: usize = 0;
+    if (i < text.len and (text[i] == '+' or text[i] == '-')) i += 1;
+    const integer = digits(text[i..]);
+    i += integer;
+    var fraction: usize = 0;
+    if (i < text.len and text[i] == '.') fraction = digits(text[i + 1 ..]);
+    if (fraction > 0) i += fraction + 1;
+    if (integer + fraction == 0) return 0;
+    if (i < text.len and (text[i] == 'e' or text[i] == 'E')) {
+        const sign: usize = @intFromBool(i + 1 < text.len and (text[i + 1] == '+' or text[i + 1] == '-'));
+        const exponent = digits(text[@min(i + 1 + sign, text.len)..]);
+        if (exponent > 0) i += 1 + sign + exponent;
+    }
+    return i;
+}
+
+fn digits(text: []const u8) usize {
+    for (text, 0..) |c, i| if (!std.ascii.isDigit(c)) return i;
+    return text.len;
+}
+
+pub fn isWhitespace(c: u8) bool {
+    return c == ' ' or c == '\t' or c == '\n' or c == '\r' or c == 0x0c;
+}
+
+fn isNameStart(c: u8) bool {
+    return std.ascii.isAlphabetic(c) or c == '_' or c >= 0x80;
+}
+
+fn isName(c: u8) bool {
+    return isNameStart(c) or std.ascii.isDigit(c) or c == '-';
+}
+
+fn expectKinds(source: []const u8, expected: []const Kind) !void {
+    var tokenizer: Tokenizer = .{ .source = source };
+    for (expected) |kind| try std.testing.expectEqual(kind, tokenizer.next().kind);
+    try std.testing.expectEqual(.eof, tokenizer.next().kind);
+}
+
+test "tokens" {
+    try expectKinds("a{b:1.5e3px -2% +.5}", &.{ .ident, .left_curly, .ident, .colon, .dimension, .whitespace, .percentage, .whitespace, .number, .right_curly });
+    try expectKinds("@media --x -y -->", &.{ .at_keyword, .whitespace, .ident, .whitespace, .ident, .whitespace, .cdc });
+    try expectKinds("url( a.png ) url('a') url(a b)", &.{ .url, .whitespace, .function, .string, .right_paren, .whitespace, .bad_url });
+    try expectKinds(".\\32 xl\\:p-4 #a \"\\\"\" /**/", &.{ .delim, .ident, .whitespace, .hash, .whitespace, .string, .whitespace, .comment });
+    try expectKinds("'a", &.{.string});
+    try expectKinds("/* a", &.{.comment});
+}
