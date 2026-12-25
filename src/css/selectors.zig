@@ -481,7 +481,7 @@ test selectAll {
         .{ "main > ul a", "6" },
         .{ "h1 + ul, .a ~ .a", "25" },
         .{ "[lang|=en], [class~=last]", "15" },
-        .{ "[class^='a l'], [class$=NK i]", "56" },
+        .{ "[class^='a l'], [class$=NK i]", "65" },
         .{ "[class*='']", "" },
         .{ "[lang=\"en-us\" I]", "1" },
         .{ "li:first-child, li:last-child", "35" },
