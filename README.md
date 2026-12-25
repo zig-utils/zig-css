@@ -13,7 +13,7 @@ and the same commands.
 
 ## Install
 
-zig-css needs Zig 0.17.0-dev.1441 or later.
+zig-css needs Zig 0.17.1 or later.
 
 ```bash
 git clone https://github.com/zig-utils/zig-css

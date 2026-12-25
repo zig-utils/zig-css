@@ -1,6 +1,6 @@
 # Building and testing
 
-zig-css needs Zig 0.17.0-dev.1441 or later. Its one dependency,
+zig-css needs Zig 0.17.1 or later. Its one dependency,
 [zig-config](https://github.com/zig-utils/zig-config), is fetched by the build.
 
 | Command | What it does |
