@@ -187,10 +187,9 @@ pub fn borderSpacing(ctx: *Context) Error!bool {
     if (!std.mem.startsWith(u8, ctx.class.utility, "border-spacing")) return false;
     const text = ctx.value() orelse return false;
     const length = try ctx.spacing(text) orelse return false;
-    if (ctx.is("border-spacing")) return ctx.emitFormat("border-spacing", "{s} {s}", .{ length, length });
-    if (ctx.is("border-spacing-x")) return ctx.emitFormat("border-spacing", "{s} 0", .{length});
-    if (ctx.is("border-spacing-y")) return ctx.emitFormat("border-spacing", "0 {s}", .{length});
-    return false;
+    if (!ctx.is("border-spacing-y")) try ctx.put("--tc-border-spacing-x", length);
+    if (!ctx.is("border-spacing-x")) try ctx.put("--tc-border-spacing-y", length);
+    return ctx.emit("border-spacing", "var(--tc-border-spacing-x, 0) var(--tc-border-spacing-y, 0)");
 }
 
 const corners: PropertyMap = .initComptime(.{
