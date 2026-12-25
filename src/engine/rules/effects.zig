@@ -199,12 +199,7 @@ fn opacityValue(ctx: *const Context, text: []const u8) Error!?[]const u8 {
 
 pub fn outline(ctx: *Context) Error!bool {
     if (ctx.is("outline-offset")) {
-        const text = ctx.value() orelse return false;
-        if (!ctx.class.arbitrary and text[0] == '-') {
-            const width = try context.pixels(ctx, text[1..]) orelse return false;
-            return ctx.emitFormat("outline-offset", "-{s}", .{width});
-        }
-        return ctx.maybe("outline-offset", try context.pixels(ctx, text));
+        return ctx.maybe("outline-offset", try context.signedPixels(ctx, ctx.value() orelse return false));
     }
     if (!ctx.is("outline")) return false;
     const text = ctx.value() orelse return ctx.emit("outline-width", "1px");

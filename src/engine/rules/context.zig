@@ -142,6 +142,12 @@ pub const pixel_widths: StringMap = .initComptime(.{
     .{ "0", "0px" }, .{ "1", "1px" }, .{ "2", "2px" }, .{ "4", "4px" }, .{ "8", "8px" },
 });
 
+/// `pixels` where the value may also be negative.
+pub fn signedPixels(ctx: *const Context, text: []const u8) Error!?[]const u8 {
+    if (ctx.class.arbitrary or text[0] != '-') return pixels(ctx, text);
+    return try ctx.negate(try pixels(ctx, text[1..]) orelse return null);
+}
+
 /// Pixels for a value that is a preset, in brackets or a bare number.
 pub fn pixels(ctx: *const Context, text: []const u8) Error!?[]const u8 {
     if (pixel_widths.get(text)) |hit| return hit;

@@ -185,7 +185,7 @@ pub fn decoration(ctx: *Context) Error!bool {
     const text = ctx.value() orelse return false;
     if (ctx.is("underline-offset")) {
         if (std.mem.eql(u8, text, "auto")) return ctx.emit("text-underline-offset", "auto");
-        return ctx.maybe("text-underline-offset", try context.pixels(ctx, text));
+        return ctx.maybe("text-underline-offset", try context.signedPixels(ctx, text));
     }
     if (!ctx.is("decoration")) return false;
     if (context.oneOf(text, &.{ "solid", "double", "dotted", "dashed", "wavy" })) return ctx.emit("text-decoration-style", text);
