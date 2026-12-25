@@ -1,32 +1,34 @@
 const std = @import("std");
-const zig_css = @import("zig_css");
 const commands = @import("cli/commands.zig");
 
-pub fn main(init: std.process.Init) !void {
-    // 0.17-dev hands `main` a `std.process.Init` carrying the allocator and the
-    // argument vector. `std.process.argsAlloc` and the zero-argument `main` it
-    // paired with are both gone.
-    const allocator = init.gpa;
-    const io = init.io;
+pub fn main(init: std.process.Init) !u8 {
+    const arena = init.arena.allocator();
+    const words = try init.minimal.args.toSlice(arena);
 
-    // `iterateAllocator`, not `iterate`: the latter is a compile error on
-    // Windows and WASI, which must materialize the arguments on the heap.
-    var args = try init.minimal.args.iterateAllocator(allocator);
-    defer args.deinit();
-    _ = args.skip(); // program name
+    var out_buffer: [4096]u8 = undefined;
+    var err_buffer: [1024]u8 = undefined;
+    var out = std.Io.File.stdout().writerStreaming(init.io, &out_buffer);
+    var err = std.Io.File.stderr().writerStreaming(init.io, &err_buffer);
 
-    var cmd_args: std.ArrayList([]const u8) = .empty;
-    defer cmd_args.deinit(allocator);
-    while (args.next()) |arg| try cmd_args.append(allocator, arg);
-
-    const parsed = commands.parseCommand(cmd_args.items) catch {
-        std.debug.print("Error: Unknown command or invalid arguments\n\n", .{});
-        commands.printHelp();
-        std.process.exit(1);
+    var ctx: commands.Context = .{
+        .gpa = init.gpa,
+        .arena = arena,
+        .io = init.io,
+        .cwd = .cwd(),
+        .environ = init.environ_map,
+        .out = &out.interface,
+        .err = &err.interface,
     };
-
-    commands.executeCommand(allocator, io, parsed.cmd, parsed.opts) catch |err| {
-        std.debug.print("Error: {}\n", .{err});
-        std.process.exit(1);
+    const code = commands.run(&ctx, words[@min(1, words.len)..]) catch |failure| code: {
+        try ctx.err.print("❌ {t}\n", .{failure});
+        break :code 1;
     };
+    try ctx.out.flush();
+    try ctx.err.flush();
+    return code;
+}
+
+test {
+    _ = commands;
+    _ = @import("cli/args.zig");
 }
