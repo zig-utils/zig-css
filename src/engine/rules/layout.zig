@@ -175,10 +175,11 @@ pub fn alignment(ctx: *Context) Error!bool {
         if (std.mem.cutPrefix(u8, text, "items-")) |rest| return ctx.maybe("justify-items", justify_items.get(rest));
         return ctx.maybe("justify-content", tables.justify_content.get(text) orelse ctx.arbitrary());
     }
-    if (ctx.is("justify-self")) return ctx.maybe("justify-self", justify_self.get(text));
+    if (ctx.is("justify-items")) return ctx.maybe("justify-items", ctx.arbitrary());
+    if (ctx.is("justify-self")) return ctx.maybe("justify-self", justify_self.get(text) orelse ctx.arbitrary());
     if (ctx.is("items")) return ctx.maybe("align-items", tables.align_items.get(text) orelse ctx.arbitrary());
     if (ctx.is("content")) return ctx.maybe("align-content", tables.align_content.get(text));
-    if (ctx.is("self")) return ctx.maybe("align-self", tables.align_self.get(text));
+    if (ctx.is("self")) return ctx.maybe("align-self", tables.align_self.get(text) orelse ctx.arbitrary());
     if (ctx.is("place")) {
         inline for (.{ "content", "items", "self" }) |part| {
             if (std.mem.cutPrefix(u8, text, part ++ "-")) |rest| {
@@ -202,8 +203,8 @@ pub fn grid(ctx: *Context) Error!bool {
     if (ctx.is("auto-rows")) return ctx.maybe("grid-auto-rows", tables.grid_auto.get(text) orelse ctx.arbitrary());
     inline for (.{ .{ "grid-cols", "grid-template-columns" }, .{ "grid-rows", "grid-template-rows" } }) |track| {
         if (ctx.is(track[0])) {
-            if (ctx.class.arbitrary or context.oneOf(text, &.{ "none", "subgrid" })) return ctx.emit(track[1], text);
-            return numbers.isInteger(text) and try ctx.emitFormat(track[1], "repeat({s}, minmax(0, 1fr))", .{text});
+            if (numbers.isInteger(text)) return ctx.emitFormat(track[1], "repeat({s}, minmax(0, 1fr))", .{text});
+            return (ctx.class.arbitrary or context.oneOf(text, &.{ "none", "subgrid" })) and try ctx.emit(track[1], text);
         }
     }
     inline for (.{ .{ "col", "grid-column" }, .{ "row", "grid-row" } }) |line| {

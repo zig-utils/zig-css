@@ -720,6 +720,9 @@ pub const keyframes: StringMap = .initComptime(.{
 
 /// `justify-*` keywords.
 pub const justify_content: StringMap = .initComptime(.{
+    .{ "normal", "normal" },
+    .{ "stretch", "stretch" },
+    .{ "baseline", "baseline" },
     .{ "start", "flex-start" },
     .{ "end", "flex-end" },
     .{ "center", "center" },
@@ -732,6 +735,7 @@ pub const justify_content: StringMap = .initComptime(.{
 
 /// `items-*` keywords.
 pub const align_items: StringMap = .initComptime(.{
+    .{ "baseline-last", "last baseline" },
     .{ "start", "flex-start" },
     .{ "end", "flex-end" },
     .{ "center", "center" },
@@ -758,6 +762,7 @@ pub const align_content: StringMap = .initComptime(.{
 
 /// `self-*` keywords.
 pub const align_self: StringMap = .initComptime(.{
+    .{ "baseline-last", "last baseline" },
     .{ "auto", "auto" },
     .{ "start", "flex-start" },
     .{ "end", "flex-end" },
@@ -770,6 +775,7 @@ pub const align_self: StringMap = .initComptime(.{
 
 /// `place-content-*` keywords.
 pub const place_content: StringMap = .initComptime(.{
+    .{ "baseline", "baseline" },
     .{ "center", "center" },
     .{ "start", "start" },
     .{ "end", "end" },
