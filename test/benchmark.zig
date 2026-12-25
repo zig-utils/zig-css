@@ -1,90 +1,48 @@
+//! How long generating and minifying take, for the classes ts-css and zig-css
+//! are compared on.
+
 const std = @import("std");
 const zig_css = @import("zig_css");
 
-pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
-    defer _ = gpa.deinit();
-    const allocator = gpa.allocator();
+const rounds = 50;
 
-    std.debug.print("=== zig-css Benchmarks ===\n\n", .{});
+pub fn main(init: std.process.Init) !void {
+    const arena = init.arena.allocator();
+    const reference = try std.json.parseFromSliceLeaky(std.json.ArrayHashMap([]const u8), arena, @embedFile("conformance/ts-css.json"), .{});
+    const classes = reference.map.keys();
+    const config: zig_css.Config = .{ .theme = try .init(arena, null) };
+    var generator: zig_css.Generator = .init(init.gpa, &config);
+    defer generator.deinit();
 
-    try benchmarkStringHashing(allocator);
-    try benchmarkStringBuilder(allocator);
-    try benchmarkStringPool(allocator);
+    var generating: [rounds]i96 = undefined;
+    var minifying: [rounds]i96 = undefined;
+    var full: usize = 0;
+    var short: usize = 0;
+    for (&generating, &minifying) |*generated, *minified| {
+        const start: std.Io.Timestamp = .now(init.io, .awake);
+        generator.reset();
+        for (classes) |class| _ = try generator.add(class);
+        const sheet = try generator.toCss(init.gpa, .{});
+        defer init.gpa.free(sheet);
+        const middle: std.Io.Timestamp = .now(init.io, .awake);
+        const small = try zig_css.css.minify(init.gpa, sheet, .important);
+        defer init.gpa.free(small);
+        const end: std.Io.Timestamp = .now(init.io, .awake);
+        generated.* = start.durationTo(middle).nanoseconds;
+        minified.* = middle.durationTo(end).nanoseconds;
+        full = sheet.len;
+        short = small.len;
+    }
 
-    std.debug.print("\n✓ All benchmarks completed\n", .{});
+    var buffer: [512]u8 = undefined;
+    var out = std.Io.File.stdout().writerStreaming(init.io, &buffer);
+    try out.interface.print("generate {d} classes: {d:.2}ms ({d} KB)\nminify: {d:.2}ms ({d} KB)\n(median of {d})\n", .{
+        classes.len, median(&generating), full / 1024, median(&minifying), short / 1024, rounds,
+    });
+    try out.interface.flush();
 }
 
-fn benchmarkStringHashing(allocator: std.mem.Allocator) !void {
-    const iterations = 1_000_000;
-    const test_string = "hover:focus:bg-blue-500";
-
-    const start = std.time.nanoTimestamp();
-    var i: usize = 0;
-    while (i < iterations) : (i += 1) {
-        _ = zig_css.string.hashString(test_string);
-    }
-    const end = std.time.nanoTimestamp();
-
-    const duration_ns = end - start;
-    const ops_per_sec = @as(f64, @floatFromInt(iterations)) / (@as(f64, @floatFromInt(duration_ns)) / 1_000_000_000.0);
-
-    std.debug.print("String Hashing:\n", .{});
-    std.debug.print("  Iterations: {d}\n", .{iterations});
-    std.debug.print("  Duration: {d}ms\n", .{@divTrunc(duration_ns, 1_000_000)});
-    std.debug.print("  Ops/sec: {d:.0}\n\n", .{ops_per_sec});
-
-    _ = allocator;
-}
-
-fn benchmarkStringBuilder(allocator: std.mem.Allocator) !void {
-    const iterations = 100_000;
-
-    const start = std.time.nanoTimestamp();
-    var i: usize = 0;
-    while (i < iterations) : (i += 1) {
-        var sb = zig_css.string.StringBuilder.init(allocator);
-        defer sb.deinit();
-
-        try sb.append("hover:");
-        try sb.append("focus:");
-        try sb.append("bg-blue-500");
-
-        const result = sb.toString();
-        _ = result;
-    }
-    const end = std.time.nanoTimestamp();
-
-    const duration_ns = end - start;
-    const ops_per_sec = @as(f64, @floatFromInt(iterations)) / (@as(f64, @floatFromInt(duration_ns)) / 1_000_000_000.0);
-
-    std.debug.print("StringBuilder:\n", .{});
-    std.debug.print("  Iterations: {d}\n", .{iterations});
-    std.debug.print("  Duration: {d}ms\n", .{@divTrunc(duration_ns, 1_000_000)});
-    std.debug.print("  Ops/sec: {d:.0}\n\n", .{ops_per_sec});
-}
-
-fn benchmarkStringPool(allocator: std.mem.Allocator) !void {
-    const iterations = 100_000;
-
-    var pool = zig_css.allocator.StringPool.init(allocator);
-    defer pool.deinit();
-
-    const start = std.time.nanoTimestamp();
-    var i: usize = 0;
-    while (i < iterations) : (i += 1) {
-        _ = try pool.intern("hover:bg-blue-500");
-        _ = try pool.intern("focus:text-white");
-        _ = try pool.intern("hover:bg-blue-500"); // Duplicate
-    }
-    const end = std.time.nanoTimestamp();
-
-    const duration_ns = end - start;
-    const ops_per_sec = @as(f64, @floatFromInt(iterations * 3)) / (@as(f64, @floatFromInt(duration_ns)) / 1_000_000_000.0);
-
-    std.debug.print("StringPool:\n", .{});
-    std.debug.print("  Iterations: {d} (x3 = {d} ops)\n", .{ iterations, iterations * 3 });
-    std.debug.print("  Duration: {d}ms\n", .{@divTrunc(duration_ns, 1_000_000)});
-    std.debug.print("  Ops/sec: {d:.0}\n", .{ops_per_sec});
-    std.debug.print("  Unique strings: {d}\n\n", .{pool.count()});
+fn median(durations: []i96) f64 {
+    std.mem.sort(i96, durations, {}, std.sort.asc(i96));
+    return @as(f64, @floatFromInt(durations[durations.len / 2])) / std.time.ns_per_ms;
 }
