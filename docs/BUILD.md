@@ -34,9 +34,5 @@ zig-css deliberately differs, the expected CSS is in
   `-calc(...)`, which is invalid;
 - class names cut off in the middle, or with a modifier that means nothing,
   generate nothing;
-- transforms, numeric and ligature font variants, and the two directions of
-  `border-spacing` each set a variable, so that several on one element add up
-  instead of the last one winning;
-- `via-*` keeps its color next to `to-*`, whichever comes first;
-- a length in brackets is a size, not a color, as in `border-[3px]`;
-- a quoted name in `font-[...]` is a family.
+- the colors of a gradient leave room for a position, as in `from-10%`;
+- a length in brackets is a size, not a color, as in `border-[3px]`.
