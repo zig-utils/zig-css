@@ -136,7 +136,7 @@ pub fn timing(ctx: *Context) Error!bool {
         return (known or ctx.class.arbitrary) and try ctx.emit("animation-iteration-count", text);
     }
     const property = time_properties.get(ctx.class.utility) orelse return false;
-    if (ctx.class.arbitrary) return ctx.emit(property, text);
+    if (ctx.class.arbitrary or std.mem.eql(u8, text, "initial")) return ctx.emit(property, text);
     if (!numbers.isDecimal(text)) return false;
     if (std.mem.eql(u8, text, "0") and std.mem.startsWith(u8, property, "transition")) return ctx.emit(property, "0s");
     return ctx.emitFormat(property, "{s}ms", .{text});
@@ -149,5 +149,6 @@ pub fn themeAnimation(ctx: *Context) Error!bool {
 }
 
 pub fn animation(ctx: *Context) Error!bool {
+    if (ctx.is("animate-ease")) return ctx.maybe("animation-timing-function", ctx.arbitrary());
     return ctx.is("animate") and try ctx.maybe("animation", ctx.arbitrary());
 }

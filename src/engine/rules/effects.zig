@@ -240,6 +240,14 @@ const drop_shadows: StringMap = .initComptime(.{
 });
 
 pub fn filter(ctx: *Context) Error!bool {
+    const base = ctx.class.base;
+    const plain = std.mem.eql(u8, base, "filter");
+    if (plain or std.mem.eql(u8, base, "backdrop-filter") or (ctx.class.arbitrary and (ctx.is("filter") or ctx.is("backdrop-filter")))) {
+        const backdrop = !plain and !ctx.is("filter");
+        const text = ctx.arbitrary() orelse if (backdrop) backdrop_composed else filter_composed;
+        if (backdrop) try ctx.put("-webkit-backdrop-filter", text);
+        return ctx.emit(if (backdrop) "backdrop-filter" else "filter", text);
+    }
     if (std.mem.cutPrefix(u8, ctx.class.utility, "backdrop-")) |function| {
         const result = try filterFunction(ctx, function, true) orelse return false;
         try ctx.put(try ctx.print("--tc-backdrop-{s}", .{function}), result);

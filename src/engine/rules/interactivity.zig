@@ -12,6 +12,20 @@ pub fn keywords(ctx: *Context) Error!bool {
     return ctx.emitStyle(tables.interactivity_utilities.get(ctx.class.base));
 }
 
+const arbitrary_properties: std.StaticStringMap([]const u8) = .initComptime(.{
+    .{ "align", "vertical-align" },
+    .{ "cursor", "cursor" },
+    .{ "font-features", "font-feature-settings" },
+    .{ "list", "list-style-type" },
+    .{ "object", "object-position" },
+    .{ "will-change", "will-change" },
+});
+
+/// Families of keywords that take any other value in brackets.
+pub fn arbitraryKeywords(ctx: *Context) Error!bool {
+    return ctx.maybe(arbitrary_properties.get(ctx.class.utility) orelse return false, ctx.arbitrary());
+}
+
 pub fn accentAndCaret(ctx: *Context) Error!bool {
     const property = if (ctx.is("accent")) "accent-color" else if (ctx.is("caret")) "caret-color" else return false;
     return ctx.maybe(property, try ctx.colorValue(ctx.value() orelse return false));
@@ -68,7 +82,10 @@ pub fn svg(ctx: *Context) Error!bool {
 
 pub fn scrollbar(ctx: *Context) Error!bool {
     const text = ctx.value() orelse return false;
-    return ctx.is("scrollbar") and context.oneOf(text, &.{ "auto", "thin", "none" }) and try ctx.emit("scrollbar-width", text);
+    if (ctx.is("scrollbar")) return context.oneOf(text, &.{ "auto", "thin", "none" }) and try ctx.emit("scrollbar-width", text);
+    const variable = if (ctx.is("scrollbar-thumb")) "--tc-scrollbar-thumb" else if (ctx.is("scrollbar-track")) "--tc-scrollbar-track" else return false;
+    try ctx.put(variable, try ctx.colorValue(text) orelse return false);
+    return ctx.emit("scrollbar-color", "var(--tc-scrollbar-thumb, currentColor) var(--tc-scrollbar-track, transparent)");
 }
 
 const input_styles = [_]types.Declaration{

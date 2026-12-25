@@ -210,6 +210,10 @@ pub const static_utilities: StyleMap = blk: {
         .{ "object-right", &[_]Declaration{.{ .property = "object-position", .value = "right" }} },
         .{ "object-right-bottom", &[_]Declaration{.{ .property = "object-position", .value = "right bottom" }} },
         .{ "object-right-top", &[_]Declaration{.{ .property = "object-position", .value = "right top" }} },
+        .{ "object-top-left", &[_]Declaration{.{ .property = "object-position", .value = "top left" }} },
+        .{ "object-top-right", &[_]Declaration{.{ .property = "object-position", .value = "top right" }} },
+        .{ "object-bottom-left", &[_]Declaration{.{ .property = "object-position", .value = "bottom left" }} },
+        .{ "object-bottom-right", &[_]Declaration{.{ .property = "object-position", .value = "bottom right" }} },
         .{ "object-top", &[_]Declaration{.{ .property = "object-position", .value = "top" }} },
         .{ "overflow-auto", &[_]Declaration{.{ .property = "overflow", .value = "auto" }} },
         .{ "overflow-hidden", &[_]Declaration{.{ .property = "overflow", .value = "hidden" }} },
@@ -268,6 +272,10 @@ pub const static_utilities: StyleMap = blk: {
         .{ "bg-right", &[_]Declaration{.{ .property = "background-position", .value = "right" }} },
         .{ "bg-right-bottom", &[_]Declaration{.{ .property = "background-position", .value = "right bottom" }} },
         .{ "bg-right-top", &[_]Declaration{.{ .property = "background-position", .value = "right top" }} },
+        .{ "bg-top-left", &[_]Declaration{.{ .property = "background-position", .value = "top left" }} },
+        .{ "bg-top-right", &[_]Declaration{.{ .property = "background-position", .value = "top right" }} },
+        .{ "bg-bottom-left", &[_]Declaration{.{ .property = "background-position", .value = "bottom left" }} },
+        .{ "bg-bottom-right", &[_]Declaration{.{ .property = "background-position", .value = "bottom right" }} },
         .{ "bg-top", &[_]Declaration{.{ .property = "background-position", .value = "top" }} },
         .{ "bg-repeat", &[_]Declaration{.{ .property = "background-repeat", .value = "repeat" }} },
         .{ "bg-no-repeat", &[_]Declaration{.{ .property = "background-repeat", .value = "no-repeat" }} },
@@ -586,6 +594,9 @@ pub const transform_utilities: StyleMap = blk: {
 pub const interactivity_utilities: StyleMap = blk: {
     @setEvalBranchQuota(200_000);
     break :blk .initComptime(.{
+        .{ "scrollbar-gutter-auto", &[_]Declaration{.{ .property = "scrollbar-gutter", .value = "auto" }} },
+        .{ "scrollbar-gutter-stable", &[_]Declaration{.{ .property = "scrollbar-gutter", .value = "stable" }} },
+        .{ "scrollbar-gutter-both", &[_]Declaration{.{ .property = "scrollbar-gutter", .value = "stable both-edges" }} },
         .{ "filter-none", &[_]Declaration{.{ .property = "filter", .value = "none" }} },
         .{ "backdrop-filter-none", &[_]Declaration{.{ .property = "backdrop-filter", .value = "none" }} },
         .{ "appearance-base", &[_]Declaration{.{ .property = "appearance", .value = "base" }} },
@@ -874,6 +885,8 @@ pub const opacity_utilities = [_][]const u8{
     "text-shadow",
     "text-emphasis-color",
     "column-rule",
+    "scrollbar-thumb",
+    "scrollbar-track",
 };
 
 /// Variant names the bracket and attribute syntaxes recognise.

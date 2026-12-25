@@ -82,6 +82,7 @@ pub const all = [_]Rule{
     motion.timing,
     motion.animation,
     interactivity.keywords,
+    interactivity.arbitraryKeywords,
     interactivity.accentAndCaret,
     interactivity.scrollSpacing,
     interactivity.svg,
