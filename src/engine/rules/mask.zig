@@ -57,6 +57,11 @@ pub fn masks(ctx: *Context) Error!bool {
         return ctx.emit("--tc-mask-radial-size", size);
     }
     const text = ctx.value() orelse return false;
+    if (ctx.class.arbitrary) if (std.mem.cutPrefix(u8, ctx.class.utility, "mask-")) |rest| {
+        // `mask-t-from-[3px]` differs from `mask-t-from-4` only in its value.
+        if (try gradient(ctx, try ctx.print("{s}-{s}", .{ rest, text }))) return true;
+        ctx.style = .{};
+    };
     if (!ctx.is("mask")) return longhand(ctx, text);
     if (ctx.class.arbitrary) return ctx.emit("mask-image", text);
     return try gradient(ctx, text) or try preset(ctx, text);
@@ -90,14 +95,16 @@ fn gradient(ctx: *Context, text: []const u8) Error!bool {
 
     const family = std.meta.stringToEnum(Family, name) orelse return false;
     if (family == .radial and !negative) {
-        if (std.mem.cutPrefix(u8, tail, "at-")) |at| return ctx.maybe("--tc-mask-radial-position", positions.get(at));
+        if (std.mem.cutPrefix(u8, tail, "at-")) |at| return ctx.maybe("--tc-mask-radial-position", positions.get(at) orelse ctx.arbitrary());
         if (context.oneOf(tail, &.{ "closest-side", "closest-corner", "farthest-side", "farthest-corner" }))
             return ctx.emit("--tc-mask-radial-size", tail);
     }
-    if (family != .radial and numbers.isDecimal(tail)) {
+    const is_stop = std.mem.startsWith(u8, tail, "from-") or std.mem.startsWith(u8, tail, "to-");
+    if (family != .radial and (numbers.isDecimal(tail) or (ctx.class.arbitrary and !is_stop))) {
         try compose(ctx);
         try ctx.put(try ctx.print("--tc-mask-{s}", .{name}), try ctx.print("{0s}-gradient(var(--tc-mask-{0s}-stops, var(--tc-mask-{0s}-position, 0deg)))", .{name}));
-        return ctx.emit(try ctx.print("--tc-mask-{s}-position", .{name}), try ctx.print("calc(1deg * {s}{s})", .{ if (negative) "-" else "", tail }));
+        const angle = if (ctx.class.arbitrary) tail else try ctx.print("calc(1deg * {s}{s})", .{ if (negative) "-" else "", tail });
+        return ctx.emit(try ctx.print("--tc-mask-{s}-position", .{name}), angle);
     }
     if (negative) return false;
     const stop = try Stop.parse(ctx, tail) orelse return false;
@@ -121,6 +128,10 @@ const Stop = struct {
     fn parse(ctx: *const Context, tail: []const u8) Error!?Stop {
         const end, const token = std.mem.cutScalar(u8, tail, '-') orelse return null;
         if (!context.oneOf(end, &.{ "from", "to" }) or token.len == 0) return null;
+        if (ctx.class.arbitrary) {
+            const is_color = ctx.kind(token) == .color;
+            return .{ .end = end, .kind = if (is_color) "color" else "position", .text = token };
+        }
         if (numbers.isPercentage(token)) return .{ .end = end, .kind = "position", .text = token };
         if (numbers.isDecimal(token)) return .{ .end = end, .kind = "position", .text = (try ctx.spacing(token)).? };
         const found = try color.resolve(ctx.arena, ctx.config, token, false) orelse return null;
