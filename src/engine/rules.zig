@@ -29,6 +29,7 @@ pub const all = [_]Rule{
     typography.fontSize,
     typography.textAlign,
     typography.keywords,
+    typography.fontVariants,
     typography.font,
     typography.letterSpacing,
     typography.leading,

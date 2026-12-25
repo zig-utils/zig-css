@@ -14,6 +14,38 @@ pub fn keywords(ctx: *Context) Error!bool {
     return ctx.emitStyle(tables.typography_utilities.get(ctx.class.base));
 }
 
+const numeric_variables: StringMap = .initComptime(.{
+    .{ "ordinal", "--tc-numeric-ordinal" },
+    .{ "slashed-zero", "--tc-numeric-zero" },
+    .{ "lining-nums", "--tc-numeric-figure" },
+    .{ "oldstyle-nums", "--tc-numeric-figure" },
+    .{ "proportional-nums", "--tc-numeric-spacing" },
+    .{ "tabular-nums", "--tc-numeric-spacing" },
+    .{ "diagonal-fractions", "--tc-numeric-fraction" },
+    .{ "stacked-fractions", "--tc-numeric-fraction" },
+});
+const ligature_variables: StringMap = .initComptime(.{
+    .{ "common-ligatures", "--tc-ligatures-common" },
+    .{ "no-common-ligatures", "--tc-ligatures-common" },
+    .{ "discretionary-ligatures", "--tc-ligatures-discretionary" },
+    .{ "no-discretionary-ligatures", "--tc-ligatures-discretionary" },
+    .{ "historical-ligatures", "--tc-ligatures-historical" },
+    .{ "no-historical-ligatures", "--tc-ligatures-historical" },
+    .{ "contextual", "--tc-ligatures-contextual" },
+    .{ "no-contextual", "--tc-ligatures-contextual" },
+});
+
+/// Kinds of figures and of ligatures, which can be mixed.
+pub fn fontVariants(ctx: *Context) Error!bool {
+    const name = ctx.class.base;
+    if (numeric_variables.get(name)) |variable| {
+        try ctx.put(variable, name);
+        return ctx.emit("font-variant-numeric", "var(--tc-numeric-ordinal, ) var(--tc-numeric-zero, ) var(--tc-numeric-figure, ) var(--tc-numeric-spacing, ) var(--tc-numeric-fraction, )");
+    }
+    try ctx.put(ligature_variables.get(name) orelse return false, name);
+    return ctx.emit("font-variant-ligatures", "var(--tc-ligatures-common, ) var(--tc-ligatures-discretionary, ) var(--tc-ligatures-historical, ) var(--tc-ligatures-contextual, )");
+}
+
 const line_heights: StringMap = .initComptime(.{
     .{ "none", "1" },     .{ "tight", "1.25" },    .{ "snug", "1.375" },
     .{ "normal", "1.5" }, .{ "relaxed", "1.625" }, .{ "loose", "2" },
