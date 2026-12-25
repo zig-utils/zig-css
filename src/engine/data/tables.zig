@@ -844,6 +844,19 @@ pub const opacity_utilities = [_][]const u8{
     "from",
     "via",
     "to",
+    "border-t",
+    "border-r",
+    "border-b",
+    "border-l",
+    "border-x",
+    "border-y",
+    "border-s",
+    "border-e",
+    "inset-shadow",
+    "inset-ring",
+    "text-shadow",
+    "text-emphasis-color",
+    "column-rule",
 };
 
 /// Variant names the bracket and attribute syntaxes recognise.

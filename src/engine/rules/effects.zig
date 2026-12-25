@@ -85,11 +85,11 @@ const inset_geometry: StringMap = .initComptime(.{
 pub fn insetShadow(ctx: *Context) Error!bool {
     const text = ctx.value() orelse return false;
     if (ctx.is("inset-shadow") and ctx.class.arbitrary) {
-        if (!hasSpace(text) and color.isLiteral(text)) return ctx.emit("--tc-inset-shadow-color", text);
+        if (!hasSpace(text)) if (try ctx.colorValue(text)) |found| return ctx.emit("--tc-inset-shadow-color", found);
         return insetShadowLayer(ctx, try arbitraryInsetShadow(ctx, text));
     }
     if (ctx.is("inset-ring") and ctx.class.arbitrary) {
-        if (color.isLiteral(text)) return ctx.emit("--tc-inset-ring-color", text);
+        if (try ctx.colorValue(text)) |found| return ctx.emit("--tc-inset-ring-color", found);
         return insetRingLayer(ctx, text);
     }
     if (!ctx.is("inset") or ctx.class.arbitrary) return false;
@@ -206,7 +206,7 @@ pub fn textShadow(ctx: *Context) Error!bool {
     if (std.mem.eql(u8, text, "none")) return ctx.emit("text-shadow", "none");
     if (text_shadows.get(text)) |offsets|
         return ctx.emitFormat("text-shadow", "{s} var(--tc-text-shadow-color, rgba(0, 0, 0, 0.05))", .{offsets});
-    if (ctx.class.arbitrary) return ctx.emit(if (hasSpace(text)) "text-shadow" else "--tc-text-shadow-color", text);
+    if (ctx.class.arbitrary and hasSpace(text)) return ctx.emit("text-shadow", text);
     return ctx.maybe("--tc-text-shadow-color", try ctx.colorValue(text));
 }
 

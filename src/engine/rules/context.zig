@@ -74,7 +74,30 @@ pub const Context = struct {
 
     /// Any color the utility's value names.
     pub fn colorValue(self: *const Context, text: []const u8) Error!?[]const u8 {
-        return color.resolve(self.arena, self.config, text, self.class.modifier_arbitrary);
+        if (self.class.type_hint) |hint| if (!std.mem.eql(u8, hint, "color")) return null;
+        if (try color.resolve(self.arena, self.config, text, self.class.modifier_arbitrary)) |found| return found;
+        if (!self.class.arbitrary) return null;
+        const parts = color.split(text, self.class.modifier_arbitrary) orelse return null;
+        if (self.kind(parts.name) != .color) return null;
+        return if (parts.opacity) |opacity| try color.applyOpacity(self.arena, parts.name, opacity) else parts.name;
+    }
+
+    pub const Kind = enum { color, measure, unknown };
+
+    /// What an arbitrary value is, for utilities that take a color as well as a
+    /// size. Nothing is known of a variable unless there is a hint.
+    pub fn kind(self: *const Context, text: []const u8) Kind {
+        if (self.class.type_hint) |hint| {
+            if (std.mem.eql(u8, hint, "color")) return .color;
+            return if (oneOf(hint, &.{ "length", "percentage", "number", "line-width", "size", "absolute-size", "relative-size" })) .measure else .unknown;
+        }
+        if (std.mem.startsWith(u8, text, "var(")) return .unknown;
+        if (color.isLiteral(text)) return .color;
+        if (numbers.leadingFloat(text) != null) return .measure;
+        for ([_][]const u8{ "calc(", "min(", "max(", "clamp(" }) |function| if (std.mem.startsWith(u8, text, function)) return .measure;
+        if (oneOf(text, &size_keywords)) return .measure;
+        for (text) |c| if (!std.ascii.isAlphabetic(c)) return .unknown;
+        return if (text.len > 0) .color else .unknown;
     }
 
     /// A length: on the spacing scale, written in brackets, or a multiple of
@@ -104,6 +127,13 @@ pub fn oneOf(text: []const u8, options: []const []const u8) bool {
     for (options) |option| if (std.mem.eql(u8, text, option)) return true;
     return false;
 }
+
+/// Words that are sizes; any other word can only be a color.
+const size_keywords = [_][]const u8{
+    "auto",  "thin",    "medium",   "thick",     "from-font", "xx-small",     "x-small", "small",
+    "large", "x-large", "xx-large", "xxx-large", "smaller",   "larger",       "inherit", "initial",
+    "unset", "revert",  "none",     "normal",    "hidden",    "revert-layer",
+};
 
 pub const no_names: StringMap = .initComptime(.{});
 

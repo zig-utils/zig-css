@@ -74,8 +74,8 @@ pub fn fontSize(ctx: *Context) Error!bool {
         if (ctx.class.type_hint) |hint| {
             if (!context.oneOf(hint, &.{ "length", "absolute-size", "relative-size", "percentage", "number" })) return false;
         } else {
-            if (std.mem.startsWith(u8, text, "#") or std.mem.startsWith(u8, text, "var(--")) return false;
-            if (color.isFunction(text) and !std.mem.startsWith(u8, text, "var(")) return false;
+            if (std.mem.startsWith(u8, text, "var(--")) return false;
+            if (ctx.kind(text) == .color) return false;
         }
         try ctx.put("font-size", text);
         if (height) |override| try ctx.put("line-height", override);
@@ -172,8 +172,8 @@ pub fn decoration(ctx: *Context) Error!bool {
     if (context.oneOf(text, &.{ "auto", "from-font" })) return ctx.emit("text-decoration-thickness", text);
     if (context.pixel_widths.get(text)) |width| return ctx.emit("text-decoration-thickness", width);
     if (ctx.class.arbitrary) {
-        const is_color = if (ctx.class.type_hint) |hint| std.mem.eql(u8, hint, "color") else color.isLiteral(text) and !std.mem.startsWith(u8, text, "var(");
-        return ctx.emit(if (is_color) "text-decoration-color" else "text-decoration-thickness", if (is_color) try ctx.colorValue(text) orelse text else text);
+        if (color.modifierSlash(text) != null or ctx.kind(text) == .color) return ctx.maybe("text-decoration-color", try ctx.colorValue(text));
+        return ctx.emit("text-decoration-thickness", text);
     }
     return ctx.maybe("text-decoration-color", try ctx.colorValue(text));
 }

@@ -47,6 +47,7 @@ pub fn colors(ctx: *Context) Error!bool {
             return ctx.maybe(hinted.get(hint) orelse return false, text);
         }
         if (hasUnknownHint(text)) return false;
+        if (ctx.is("border") and ctx.kind(text) == .measure) return ctx.emit("border-width", text);
         if (ctx.is("bg")) {
             for (image_functions) |name| {
                 if (std.ascii.startsWithIgnoreCase(text, name)) return ctx.emit("background-image", text);

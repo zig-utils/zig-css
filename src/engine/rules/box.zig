@@ -170,17 +170,12 @@ pub fn borderSide(ctx: *Context) Error!bool {
     const side = border_sides.get(name) orelse return false;
     const text = ctx.value() orelse return ctx.emitAll(side.widths, "1px");
     if (ctx.class.arbitrary) {
-        const is_color = if (ctx.class.type_hint) |hint| std.mem.eql(u8, hint, "color") else isBorderColor(text);
-        return ctx.emitAll(if (is_color) side.colors else side.widths, text);
+        const is_color = color.modifierSlash(text) != null or ctx.kind(text) == .color;
+        return ctx.emitAll(if (is_color) side.colors else side.widths, if (is_color) try ctx.colorValue(text) else text);
     }
     if (border_widths.get(text)) |width| return ctx.emitAll(side.widths, width);
     if (std.mem.eql(u8, text, "auto")) return false;
     return ctx.emitAll(side.colors, try ctx.colorValue(text));
-}
-
-fn isBorderColor(text: []const u8) bool {
-    if (std.mem.startsWith(u8, text, "var(")) return false;
-    return color.isLiteral(text) or context.oneOf(text, &.{ "currentColor", "transparent", "inherit" });
 }
 
 pub fn borderSpacing(ctx: *Context) Error!bool {
