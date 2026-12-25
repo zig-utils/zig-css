@@ -29,11 +29,14 @@ pub const Rule = struct {
 /// Where a rule goes among those with the same at-rules: `px-4` has to follow
 /// `p-4`, and `pl-4` both, whichever was found first.
 const Rank = struct {
+    /// Position among the states an element can be in.
+    state: usize,
     selector: i8,
     /// Within a selector; differs only for shortcuts.
     declarations: i8,
 
     fn lessThan(_: void, a: Rule, b: Rule) bool {
+        if (a.rank.state != b.rank.state) return a.rank.state < b.rank.state;
         if (a.rank.selector != b.rank.selector) return a.rank.selector < b.rank.selector;
         return a.rank.declarations < b.rank.declarations;
     }
@@ -191,12 +194,12 @@ pub const Generator = struct {
         if (style.defaults and std.mem.find(u8, selector, "::") == null)
             selector = try std.fmt.allocPrint(arena, ":where({s})", .{selector});
 
-        const own_rank = rank(&parsed);
+        const own_rank = style.rank orelse rank(&parsed);
         try self.rules.append(arena, .{
             .selector = selector,
             .declarations = declarations,
             .at_rules = try applied.atRules(),
-            .rank = .{ .selector = if (as == null) own_rank else 0, .declarations = own_rank },
+            .rank = .{ .state = stateRank(parsed.variants), .selector = if (as == null) own_rank else 0, .declarations = own_rank },
         });
         for (declarations) |declaration| {
             if (std.mem.eql(u8, declaration.property, "animation")) try self.useKeyframes(declaration.value);
@@ -482,26 +485,55 @@ const Output = struct {
 
 /// Where a group of at-rules goes: plain rules, then `min-width` from narrow to
 /// wide and `max-width` from wide to narrow, so the closest one wins, then the
-/// same for containers, then everything else as it was found.
+/// same for containers. Rules with any other condition follow, in that order
+/// again, so that `md:print:p-1` beats both `md:p-1` and `print:p-1`.
 const Order = struct {
-    kind: enum { none, min_width, max_width, container_from, container_below, other },
+    conditional: bool = false,
+    kind: enum { none, min_width, max_width, container_from, container_below } = .none,
     width: f64 = 0,
+    conditions: usize = 0,
 
     fn of(at_rules: []const []const u8) Order {
-        if (at_rules.len == 0) return .{ .kind = .none };
-        for (at_rules) |rule| if (widthAfter(rule, "(min-width: ")) |width| return .{
-            .kind = if (std.mem.find(u8, rule, "not all and") != null) .max_width else .min_width,
-            .width = if (std.mem.find(u8, rule, "not all and") != null) -width else width,
-        };
-        for (at_rules) |rule| if (widthAfter(rule, "(max-width: ")) |width| return .{ .kind = .max_width, .width = -width };
-        for (at_rules) |rule| if (widthAfter(rule, "(width >= ")) |width| return .{ .kind = .container_from, .width = width };
-        for (at_rules) |rule| if (widthAfter(rule, "(width < ")) |width| return .{ .kind = .container_below, .width = -width };
-        return .{ .kind = .other };
+        var order: Order = .{};
+        for (at_rules) |rule| {
+            const query = std.mem.cutPrefix(u8, rule, "@media ") orelse if (std.mem.startsWith(u8, rule, "@container ")) rule else {
+                order.conditional = true;
+                order.conditions += 1;
+                continue;
+            };
+            var excluded = false;
+            var conditions = std.mem.splitSequence(u8, query, " and ");
+            while (conditions.next()) |condition| {
+                order.conditions += 1;
+                if (std.mem.eql(u8, condition, "not all")) {
+                    excluded = true;
+                } else if (widthAfter(condition, "(min-width: ")) |width| {
+                    const below = excluded or std.mem.startsWith(u8, condition, "not ");
+                    order.narrow(if (below) .max_width else .min_width, if (below) -width else width);
+                } else if (widthAfter(condition, "(max-width: ")) |width| {
+                    order.narrow(.max_width, -width);
+                } else if (widthAfter(condition, "(width >= ")) |width| {
+                    order.narrow(.container_from, width);
+                } else if (widthAfter(condition, "(width < ")) |width| {
+                    order.narrow(.container_below, -width);
+                } else order.conditional = true;
+            }
+        }
+        return order;
+    }
+
+    /// The first width decides.
+    fn narrow(self: *Order, kind: @FieldType(Order, "kind"), width: f64) void {
+        if (self.kind != .none) return;
+        self.kind = kind;
+        self.width = width;
     }
 
     fn lessThan(a: Order, b: Order) bool {
+        if (a.conditional != b.conditional) return b.conditional;
         if (a.kind != b.kind) return @backingInt(a.kind) < @backingInt(b.kind);
-        return a.width < b.width;
+        if (a.width != b.width) return a.width < b.width;
+        return a.conditions < b.conditions;
     }
 
     /// In pixels, with a rem of 16.
@@ -516,30 +548,54 @@ const Order = struct {
     }
 };
 
-const ranks: std.StaticStringMap(i8) = .initComptime(.{
-    .{ "mx", 1 },          .{ "my", 1 },               .{ "px", 1 },               .{ "py", 1 },         .{ "inset-x", 1 },
-    .{ "inset-y", 1 },     .{ "border-x", 1 },         .{ "border-y", 1 },         .{ "scroll-mx", 1 },  .{ "scroll-my", 1 },
-    .{ "scroll-px", 1 },   .{ "scroll-py", 1 },        .{ "space-x", 1 },          .{ "space-y", 1 },    .{ "gap-x", 1 },
-    .{ "gap-y", 1 },       .{ "overflow-x", 1 },       .{ "overflow-y", 1 },       .{ "leading", 1 },    .{ "rounded-t", 1 },
-    .{ "rounded-r", 1 },   .{ "rounded-b", 1 },        .{ "rounded-l", 1 },        .{ "rounded-s", 1 },  .{ "rounded-e", 1 },
-    .{ "mt", 2 },          .{ "mr", 2 },               .{ "mb", 2 },               .{ "ml", 2 },         .{ "ms", 2 },
-    .{ "me", 2 },          .{ "pt", 2 },               .{ "pr", 2 },               .{ "pb", 2 },         .{ "pl", 2 },
-    .{ "ps", 2 },          .{ "pe", 2 },               .{ "top", 2 },              .{ "right", 2 },      .{ "bottom", 2 },
-    .{ "left", 2 },        .{ "start", 2 },            .{ "end", 2 },              .{ "border-t", 2 },   .{ "border-r", 2 },
-    .{ "border-b", 2 },    .{ "border-l", 2 },         .{ "border-s", 2 },         .{ "border-e", 2 },   .{ "scroll-mt", 2 },
-    .{ "scroll-mr", 2 },   .{ "scroll-mb", 2 },        .{ "scroll-ml", 2 },        .{ "scroll-pt", 2 },  .{ "scroll-pr", 2 },
-    .{ "scroll-pb", 2 },   .{ "scroll-pl", 2 },        .{ "rounded-tl", 2 },       .{ "rounded-tr", 2 }, .{ "rounded-bl", 2 },
-    .{ "rounded-br", 2 },  .{ "rounded-ss", 2 },       .{ "rounded-se", 2 },       .{ "rounded-es", 2 }, .{ "rounded-ee", 2 },
-    .{ "translate-x", 1 }, .{ "translate-y", 1 },      .{ "scale-x", 1 },          .{ "scale-y", 1 },    .{ "skew-x", 1 },
-    .{ "skew-y", 1 },      .{ "border-spacing-x", 1 }, .{ "border-spacing-y", 1 },
-});
+/// Utilities, and whole classes where only some values are more specific than
+/// what they belong to, by where they go.
+const ranks: std.StaticStringMap(i8) = blk: {
+    @setEvalBranchQuota(100_000);
+    var entries: [foundations.len + axes.len + sides.len]struct { []const u8, i8 } = undefined;
+    for (foundations ++ axes ++ sides, 0..) |name, i|
+        entries[i] = .{ name, if (i < foundations.len) -1 else if (i < foundations.len + axes.len) 1 else 2 };
+    break :blk .initComptime(entries);
+};
+/// Set several things that other utilities adjust.
+const foundations = [_][]const u8{
+    "container", "form", "outline-hidden",
+};
+/// Set part of what a shorthand sets.
+const axes = [_][]const u8{
+    "mx",               "my",                  "px",                "py",                   "inset-x",                   "inset-y",           "border-x",              "border-y",               "scroll-mx",         "scroll-my",           "scroll-px",
+    "scroll-py",        "space-x",             "space-y",           "gap-x",                "gap-y",                     "overflow-x",        "overflow-y",            "leading",                "rounded-t",         "rounded-r",           "rounded-b",
+    "rounded-l",        "rounded-s",           "rounded-e",         "translate-x",          "translate-y",               "scale-x",           "scale-y",               "skew-x",                 "skew-y",            "border-spacing-x",    "border-spacing-y",
+    "w",                "h",                   "grow",              "shrink",               "basis",                     "flex-grow",         "flex-shrink",           "col-start",              "col-end",           "row-start",           "row-end",
+    "items",            "justify",             "justify-self",      "self",                 "duration",                  "delay",             "ease",                  "animate-duration",       "animate-delay",     "animate-iteration",   "animate-running",
+    "animate-paused",   "animate-normal",      "animate-reverse",   "animate-alternate",    "animate-alternate-reverse", "animate-fill-none", "animate-fill-forwards", "animate-fill-backwards", "animate-fill-both", "animate-ease-linear", "animate-ease-in",
+    "animate-ease-out", "animate-ease-in-out", "overscroll-x-auto", "overscroll-x-contain", "overscroll-x-none",         "overscroll-y-auto", "overscroll-y-contain",  "overscroll-y-none",      "divide-x-reverse",  "divide-y-reverse",
+};
+/// Set part of what those set.
+const sides = [_][]const u8{
+    "mt",         "mr",         "mb",         "ml",         "ms",         "me",         "pt",         "pr",         "pb",              "pl",              "ps",        "pe",        "top",       "right",     "bottom",    "left",
+    "start",      "end",        "border-t",   "border-r",   "border-b",   "border-l",   "border-s",   "border-e",   "scroll-mt",       "scroll-mr",       "scroll-mb", "scroll-ml", "scroll-pt", "scroll-pr", "scroll-pb", "scroll-pl",
+    "rounded-tl", "rounded-tr", "rounded-bl", "rounded-br", "rounded-ss", "rounded-se", "rounded-es", "rounded-ee", "space-x-reverse", "space-y-reverse",
+};
 
 fn rank(parsed: *const types.ParsedClass) i8 {
     if (std.mem.startsWith(u8, parsed.base, "i-")) return -1;
-    // `border-t` and `rounded-t` parse as a value of the shorthand.
-    if (!parsed.arbitrary and (std.mem.eql(u8, parsed.utility, "border") or std.mem.eql(u8, parsed.utility, "rounded")))
-        return ranks.get(parsed.base) orelse 0;
+    if (!parsed.arbitrary) if (ranks.get(std.mem.trimStart(u8, parsed.base, "-"))) |exact| return exact;
     return ranks.get(parsed.utility) orelse 0;
+}
+
+/// States that often hold at once, the one that should win last.
+const states = [_][]const u8{ "focus-within", "hover", "focus", "focus-visible", "active", "disabled" };
+
+fn stateRank(names: []const []const u8) usize {
+    var highest: usize = 0;
+    for (names) |name| {
+        const own = std.mem.cutPrefix(u8, name, "group-") orelse std.mem.cutPrefix(u8, name, "peer-") orelse name;
+        for (states, 1..) |state, i| if (std.mem.eql(u8, state, own)) {
+            highest = @max(highest, i);
+        };
+    }
+    return highest;
 }
 
 /// `*` in `pattern` matches any run of characters.
@@ -604,6 +660,36 @@ test "specific utilities follow the shorthand" {
         \\}
         \\
     );
+}
+
+fn expectOrder(classes: []const []const u8, selectors: []const []const u8) !void {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const config: Config = .{ .theme = try .init(arena.allocator(), null), .dark_mode = .media };
+    var generator: Generator = .init(std.testing.allocator, &config);
+    defer generator.deinit();
+    for (classes) |class| try std.testing.expect(try generator.add(class));
+    const css = try generator.toCss(std.testing.allocator, .{ .preflight = false });
+    defer std.testing.allocator.free(css);
+    var last: usize = 0;
+    for (selectors) |selector| {
+        last = std.mem.findPos(u8, css, last, try std.mem.concat(arena.allocator(), u8, &.{ selector, " {" })) orelse {
+            std.debug.print("{s} is missing or too early in:\n{s}", .{ selector, css });
+            return error.WrongOrder;
+        };
+    }
+}
+
+test "what is more specific comes last" {
+    try expectOrder(&.{ "shrink-0", "flex-1" }, &.{ ".flex-1", ".shrink-0" });
+    try expectOrder(&.{ "col-start-2", "col-span-3" }, &.{ ".col-span-3", ".col-start-2" });
+    try expectOrder(&.{ "w-4", "size-6" }, &.{ ".size-6", ".w-4" });
+    try expectOrder(&.{ "duration-300", "transition" }, &.{ ".transition", ".duration-300" });
+    try expectOrder(&.{ "space-x-reverse", "space-x-4" }, &.{ ".space-x-4 > :not([hidden]) ~ :not([hidden])", ".space-x-reverse > :not([hidden]) ~ :not([hidden])" });
+    try expectOrder(&.{ "shadow-red-500", "shadow-lg" }, &.{ ".shadow-lg", ".shadow-red-500" });
+    try expectOrder(&.{ "max-w-lg", "container" }, &.{ ".container", ".max-w-lg" });
+    try expectOrder(&.{ "disabled:p-1", "active:p-1", "hover:p-1", "p-1" }, &.{ ".p-1", ".hover\\:p-1:hover", ".active\\:p-1:active", ".disabled\\:p-1:disabled" });
+    try expectOrder(&.{ "md:dark:p-1", "dark:p-1", "md:p-1" }, &.{ ".md\\:p-1", ".dark\\:p-1", ".md\\:dark\\:p-1" });
 }
 
 test "the closest breakpoint wins" {

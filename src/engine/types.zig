@@ -49,6 +49,8 @@ pub const Style = struct {
     child_selector: ?[]const u8 = null,
     /// Appended directly to the selector, as in `placeholder-gray-400`.
     pseudo_element: ?[]const u8 = null,
+    /// Where it goes among other utilities, when its name does not tell.
+    rank: ?i8 = null,
     /// Emit with no specificity, so any other utility overrides it.
     defaults: bool = false,
 };

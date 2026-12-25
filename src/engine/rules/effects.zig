@@ -51,6 +51,8 @@ pub fn boxShadow(ctx: *Context) Error!bool {
     const parts = color.split(name, ctx.class.modifier_arbitrary) orelse return false;
     const base = try color.fromTheme(ctx.arena, ctx.config, parts.name) orelse
         (if (ctx.class.arbitrary) parts.name else color.keyword(parts.name) orelse return false);
+    // Has to replace the shadow whose color it changes.
+    ctx.style.rank = 1;
     try ctx.put("--tc-shadow-color", if (parts.opacity) |alpha| try color.applyOpacity(ctx.arena, base, alpha) else base);
     return ctx.emit("--tc-shadow", "var(--tc-shadow-colored)");
 }
