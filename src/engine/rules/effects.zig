@@ -175,7 +175,6 @@ pub fn ring(ctx: *Context) Error!bool {
             const present = text orelse break :width "1px";
             if (std.mem.eql(u8, present, "inset")) return ctx.emit("--tc-ring-inset", "inset");
             if (try ctx.colorValue(present)) |found| return ctx.emit("--tc-ring-color", found);
-            if (std.mem.eql(u8, present, "0")) break :width "0";
             break :width try context.pixels(ctx, present) orelse return false;
         };
         try ctx.put("--tc-ring-offset-shadow", "var(--tc-ring-inset,) 0 0 0 var(--tc-ring-offset-width, 0px) var(--tc-ring-offset-color, #fff)");
