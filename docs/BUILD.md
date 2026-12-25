@@ -25,7 +25,8 @@ memory; `-j1` limits it to one step at a time.
 [ts-css](https://github.com/stacksjs/ts-css) generates for several thousand
 class names. `zig build test-conformance` compares every one of them. Where
 zig-css deliberately differs, the expected CSS is in
-`test/conformance/ours.json`:
+`test/conformance/ours.json`, and classes ts-css does not have are in
+`additions.json` next to it. The differences:
 
 - a class whose arbitrary `animation` names a known animation also emits its
   `@keyframes`;
