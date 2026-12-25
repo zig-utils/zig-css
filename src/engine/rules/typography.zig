@@ -97,6 +97,11 @@ const weights: StringMap = .initComptime(.{
     .{ "semibold", "600" }, .{ "bold", "700" },       .{ "extrabold", "800" }, .{ "black", "900" },
 });
 
+fn isWeight(text: []const u8) bool {
+    if (std.mem.startsWith(u8, text, "var(") or std.mem.startsWith(u8, text, "calc(")) return true;
+    return numbers.isDecimal(text) or context.oneOf(text, &.{ "normal", "bold", "bolder", "lighter" });
+}
+
 pub fn font(ctx: *Context) Error!bool {
     const text = ctx.value() orelse return false;
     if (ctx.is("font-stretch")) {
@@ -110,8 +115,14 @@ pub fn font(ctx: *Context) Error!bool {
     if (ctx.theme.font_family.get(text)) |family|
         return ctx.emit("font-family", try std.mem.join(ctx.arena, ", ", family));
     if (ctx.class.arbitrary) {
-        const names_family = if (ctx.class.type_hint) |hint| context.oneOf(hint, &.{ "family-name", "string" }) else false;
-        return ctx.emit(if (names_family) "font-family" else "font-weight", text);
+        return ctx.emit(if (ctx.class.type_hint) |hint|
+            (if (context.oneOf(hint, &.{ "family-name", "string" })) "font-family" else "font-weight")
+        else if (isWeight(text))
+            "font-weight"
+        else if (std.ascii.isAlphabetic(text[0]) or text[0] == '"' or text[0] == '\'')
+            "font-family"
+        else
+            return false, text);
     }
     return ctx.maybe("font-weight", weights.get(text));
 }
