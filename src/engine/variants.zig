@@ -138,7 +138,10 @@ pub const Applied = struct {
                 if (condition.len == 0) return false;
                 try self.media.append(self.arena, condition);
             } else {
-                try self.other.append(self.arena, inner);
+                // `@supports(` would be a function.
+                const name = std.mem.findAny(u8, inner, " (") orelse inner.len;
+                const space = if (name < inner.len and inner[name] == '(') " " else "";
+                try self.other.append(self.arena, try std.mem.concat(self.arena, u8, &.{ inner[0..name], space, inner[name..] }));
             }
             return true;
         }
@@ -168,6 +171,10 @@ pub const Applied = struct {
 
     fn applyNegation(self: *Applied, token: []const u8) Error!bool {
         const arena = self.arena;
+        if (self.config.dark_mode == .class and (eql(u8, token, "dark") or eql(u8, token, "light"))) {
+            const class = if (eql(u8, token, "dark")) self.config.dark_class else token;
+            return self.append(try std.fmt.allocPrint(arena, ":not(.{s} *)", .{try escape(arena, class)}));
+        }
         if (try negatableSelector(arena, token)) |inner| return self.append(try std.fmt.allocPrint(arena, ":not({s})", .{inner}));
         if (std.mem.cutPrefix(u8, token, "supports-")) |rest| {
             try self.supports.append(arena, try std.fmt.allocPrint(arena, "@supports not {s}", .{try supportsCondition(arena, rest) orelse return false}));
@@ -278,6 +285,8 @@ fn elementCondition(arena: Allocator, token: []const u8, element: []const u8) Er
         if (std.mem.findScalar(u8, text, '&') != null) return try std.mem.replaceOwned(u8, arena, text, "&", element);
         return try std.fmt.allocPrint(arena, ":is({s})", .{text});
     }
+    if (std.mem.cutPrefix(u8, token, "not-")) |rest|
+        return try std.fmt.allocPrint(arena, ":not({s})", .{try elementCondition(arena, rest, "*") orelse return null});
     if (std.mem.cutPrefix(u8, token, "has-")) |rest| return hasCondition(arena, rest);
     if (std.mem.cutPrefix(u8, token, "data-")) |rest| return attributeCondition(arena, "data", rest);
     if (std.mem.cutPrefix(u8, token, "aria-")) |rest| return attributeCondition(arena, "aria", rest);
@@ -297,7 +306,9 @@ fn negatableSelector(arena: Allocator, token: []const u8) Error!?[]const u8 {
 
 fn hasCondition(arena: Allocator, token: []const u8) Error!?[]const u8 {
     if (parser.bracketed(token)) |inner| return try std.fmt.allocPrint(arena, ":has({s})", .{try spaced(arena, inner)});
-    return try std.fmt.allocPrint(arena, ":has({s})", .{pseudoClass(token) orelse return null});
+    // One `:has()` cannot contain another.
+    if (std.mem.find(u8, token, "has-") != null) return null;
+    return try std.fmt.allocPrint(arena, ":has({s})", .{try elementCondition(arena, token, "*") orelse return null});
 }
 
 /// `nth-3`, `nth-last-[2n+1]`, `nth-of-type-2`.
@@ -386,4 +397,25 @@ test "escape" {
     try std.testing.expectEqualStrings("\\32 xl\\:p-4", try escape(a, "2xl:p-4"));
     try std.testing.expectEqualStrings("-\\31 x", try escape(a, "-1x"));
     try std.testing.expectEqualStrings("a\\[b\\]", try escape(a, "a[b]"));
+}
+
+fn expectSelector(variant: []const u8, expected: []const u8, dark_mode: @FieldType(Config, "dark_mode")) !void {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const config: Config = .{ .theme = try .init(arena.allocator(), null), .dark_mode = dark_mode };
+    var applied: Applied = .{ .arena = arena.allocator(), .config = &config, .selector = ".x" };
+    try std.testing.expect(try applied.apply(variant));
+    const rules = try applied.atRules();
+    try std.testing.expectEqualStrings(expected, if (rules.len > 0) rules[0] else try applied.finish());
+}
+
+test "negation and conditions on other elements" {
+    try expectSelector("not-dark", ".x:not(.dark *)", .class);
+    try expectSelector("not-dark", "@media not (prefers-color-scheme: dark)", .media);
+    try expectSelector("not-hover", ".x:not(:hover)", .class);
+    try expectSelector("group-not-hover", ".group:not(:hover) .x", .class);
+    try expectSelector("peer-not-checked/name", ".peer\\/name:not(:checked) ~ .x", .class);
+    try expectSelector("has-data-open", ".x:has([data-open])", .class);
+    try expectSelector("has-not-checked", ".x:has(:not(:checked))", .class);
+    try expectSelector("[@supports(display:grid)]", "@supports (display:grid)", .class);
 }
