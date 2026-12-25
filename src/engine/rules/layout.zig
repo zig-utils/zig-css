@@ -145,7 +145,7 @@ pub fn flex(ctx: *Context) Error!bool {
     const present = text orelse return false;
     if (ctx.is("flex")) {
         if (ctx.class.arbitrary or numbers.isInteger(present)) return ctx.emit("flex", present);
-        return false;
+        return ctx.maybe("flex", try numbers.fractionToPercent(ctx.arena, present));
     }
     if (ctx.is("grow") or ctx.is("shrink"))
         return (ctx.class.arbitrary or numbers.isDecimal(present)) and try ctx.emit(if (ctx.is("grow")) "flex-grow" else "flex-shrink", present);
