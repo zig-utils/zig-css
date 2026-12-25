@@ -13,7 +13,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  ZIG_VERSION: 0.17.0-dev.1441+d5181a9c9
+  ZIG_VERSION: 0.17.1
 
 jobs:
   test:
