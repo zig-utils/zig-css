@@ -85,7 +85,9 @@ pub fn scrollbar(ctx: *Context) Error!bool {
     const text = ctx.value() orelse return false;
     if (ctx.is("scrollbar")) return context.oneOf(text, &.{ "auto", "thin", "none" }) and try ctx.emit("scrollbar-width", text);
     const variable = if (ctx.is("scrollbar-thumb")) "--tc-scrollbar-thumb" else if (ctx.is("scrollbar-track")) "--tc-scrollbar-track" else return false;
-    try ctx.put(variable, try ctx.colorValue(text) orelse return false);
+    const found = try ctx.colorValue(text) orelse return false;
+    if (std.mem.eql(u8, found, "inherit")) return false; // it cannot be one of two colors
+    try ctx.put(variable, found);
     return ctx.emit("scrollbar-color", "var(--tc-scrollbar-thumb, currentColor) var(--tc-scrollbar-track, transparent)");
 }
 
