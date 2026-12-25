@@ -77,8 +77,6 @@ pub fn placeholder(ctx: *Context) Error!bool {
     if (!ctx.is("placeholder")) return false;
     const text = ctx.value() orelse return false;
     ctx.style.pseudo_element = "::placeholder";
-    if (ctx.class.arbitrary) return ctx.maybe("color", try ctx.colorValue(text));
-    if (std.mem.eql(u8, text, "auto")) return false;
     return ctx.maybe("color", try ctx.colorValue(text));
 }
 

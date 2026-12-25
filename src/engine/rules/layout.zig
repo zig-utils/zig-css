@@ -122,7 +122,6 @@ pub fn columns(ctx: *Context) Error!bool {
     if (ctx.is("column-rule")) {
         if (context.pixel_widths.get(text)) |width| return ctx.emit("column-rule-width", width);
         if (context.oneOf(text, &.{ "solid", "dashed", "dotted", "double", "hidden", "none" })) return ctx.emit("column-rule-style", text);
-        if (std.mem.eql(u8, text, "auto")) return false;
         return ctx.maybe("column-rule-color", try ctx.colorValue(text));
     }
     return false;

@@ -28,7 +28,9 @@ pub fn arbitraryKeywords(ctx: *Context) Error!bool {
 
 pub fn accentAndCaret(ctx: *Context) Error!bool {
     const property = if (ctx.is("accent")) "accent-color" else if (ctx.is("caret")) "caret-color" else return false;
-    return ctx.maybe(property, try ctx.colorValue(ctx.value() orelse return false));
+    const text = ctx.value() orelse return false;
+    if (std.mem.eql(u8, text, "auto")) return ctx.emit(property, "auto");
+    return ctx.maybe(property, try ctx.colorValue(text));
 }
 
 const scroll_properties: std.StaticStringMap([]const []const u8) = .initComptime(.{
@@ -69,7 +71,6 @@ pub fn svg(ctx: *Context) Error!bool {
     const text = ctx.value() orelse return false;
     if (ctx.is("fill") or ctx.is("stroke")) {
         if (std.mem.eql(u8, text, "none")) return ctx.emit(ctx.class.utility, "none");
-        if (std.mem.eql(u8, text, "auto")) return false;
         if (try ctx.colorValue(text)) |found| return ctx.emit(ctx.class.utility, found);
         return ctx.is("stroke") and (ctx.class.arbitrary or numbers.isDecimal(text)) and try ctx.emit("stroke-width", text);
     }

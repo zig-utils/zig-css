@@ -174,7 +174,6 @@ pub fn fromTheme(allocator: Allocator, config: *const Config, name: []const u8) 
 pub fn resolve(allocator: Allocator, config: *const Config, value: []const u8, modifier_arbitrary: bool) Error!?[]const u8 {
     const parts = split(value, modifier_arbitrary) orelse return null;
     const base = keyword(parts.name) orelse
-        (if (std.mem.eql(u8, parts.name, "auto")) @as([]const u8, "auto") else null) orelse
         try fromTheme(allocator, config, parts.name) orelse
         (if (isLiteral(parts.name)) parts.name else return null);
     return if (parts.opacity) |opacity| try applyOpacity(allocator, base, opacity) else base;

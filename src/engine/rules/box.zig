@@ -129,7 +129,6 @@ pub fn divide(ctx: *Context) Error!bool {
     if (ctx.is("divide")) {
         const text = ctx.value() orelse return false;
         if (context.oneOf(text, &.{ "solid", "dashed", "dotted", "double", "none" })) return ctx.emit("border-style", text);
-        if (std.mem.eql(u8, text, "auto")) return false;
         return ctx.maybe("border-color", try ctx.colorValue(text));
     }
     const horizontal = ctx.is("divide-x");

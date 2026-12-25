@@ -290,7 +290,6 @@ pub fn filter(ctx: *Context) Error!bool {
         }
         if (ctx.class.arbitrary and (hasSpace(text) or ctx.kind(text) != .color and !color.isLiteral(text)))
             return emitFilter(ctx, "drop-shadow", try ctx.print("drop-shadow({s})", .{text}));
-        if (std.mem.eql(u8, text, "auto")) return false;
         return ctx.maybe("--tc-drop-shadow-color", try ctx.colorValue(text));
     }
     return emitFilter(ctx, ctx.class.utility, try filterFunction(ctx, ctx.class.utility, false) orelse return false);
