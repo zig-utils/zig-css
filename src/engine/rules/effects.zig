@@ -1,0 +1,280 @@
+//! Backgrounds, shadows, rings, outlines, filters, opacity and blending.
+
+const std = @import("std");
+const context = @import("context.zig");
+const color = @import("../color.zig");
+const numbers = @import("../numbers.zig");
+const tables = @import("../data/tables.zig");
+const Context = context.Context;
+const Error = context.Error;
+const StringMap = context.StringMap;
+
+pub fn backgroundKeywords(ctx: *Context) Error!bool {
+    if (ctx.is("bg-position") or ctx.is("bg-size"))
+        return ctx.maybe(if (ctx.is("bg-size")) "background-size" else "background-position", ctx.arbitrary());
+    return ctx.emitStyle(tables.background_utilities.get(ctx.class.base));
+}
+
+const boxes: StringMap = .initComptime(.{
+    .{ "border", "border-box" }, .{ "padding", "padding-box" }, .{ "content", "content-box" }, .{ "text", "text" },
+});
+
+pub fn backgroundAttachmentAndClip(ctx: *Context) Error!bool {
+    if (!ctx.is("bg") or ctx.class.arbitrary) return false;
+    const text = ctx.value() orelse return false;
+    if (context.oneOf(text, &.{ "fixed", "local", "scroll" })) return ctx.emit("background-attachment", text);
+    return ctx.maybe("background-clip", boxes.get(std.mem.cutPrefix(u8, text, "clip-") orelse return false));
+}
+
+const no_shadow = "0 0 #0000";
+/// Shadows, rings and their insets each own a variable, so they combine.
+const shadow_layers = "var(--tc-inset-shadow, 0 0 #0000), var(--tc-inset-ring-shadow, 0 0 #0000), var(--tc-ring-offset-shadow, 0 0 #0000), var(--tc-ring-shadow, 0 0 #0000), var(--tc-shadow, 0 0 #0000)";
+
+fn hasSpace(text: []const u8) bool {
+    return std.mem.findAny(u8, text, &std.ascii.whitespace) != null;
+}
+
+pub fn boxShadow(ctx: *Context) Error!bool {
+    if (!ctx.is("shadow")) return false;
+    const text = ctx.value();
+    const bracketed = if (ctx.arbitrary()) |value| (if (hasSpace(value) or std.mem.eql(u8, value, "none")) value else null) else null;
+    if (bracketed orelse ctx.theme.box_shadow.get(text orelse "DEFAULT")) |shadow| {
+        if (std.mem.eql(u8, shadow, "none")) {
+            try ctx.put("--tc-shadow", no_shadow);
+        } else {
+            try ctx.put("--tc-shadow", shadow);
+            try ctx.put("--tc-shadow-colored", try colorable(ctx, shadow));
+        }
+        return ctx.emit("box-shadow", shadow_layers);
+    }
+    const name = text orelse return false;
+    const parts = color.split(name, ctx.class.modifier_arbitrary) orelse return false;
+    const base = try color.fromTheme(ctx.arena, ctx.config, parts.name) orelse
+        (if (ctx.class.arbitrary) parts.name else color.keyword(parts.name) orelse return false);
+    try ctx.put("--tc-shadow-color", if (parts.opacity) |alpha| try color.applyOpacity(ctx.arena, base, alpha) else base);
+    return ctx.emit("--tc-shadow", "var(--tc-shadow-colored)");
+}
+
+/// The shadow with each `rgb()` replaced by the color variable.
+fn colorable(ctx: *const Context, shadow: []const u8) Error![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    var rest = shadow;
+    while (std.mem.find(u8, rest, "rgb")) |start| {
+        const after = rest[start + 3 ..];
+        const open: usize = if (std.mem.startsWith(u8, after, "a(")) 2 else if (std.mem.startsWith(u8, after, "(")) 1 else {
+            try out.appendSlice(ctx.arena, rest[0 .. start + 3]);
+            rest = after;
+            continue;
+        };
+        const close = std.mem.findScalarPos(u8, after, open, ')') orelse break;
+        try out.appendSlice(ctx.arena, rest[0..start]);
+        try out.appendSlice(ctx.arena, "var(--tc-shadow-color)");
+        rest = after[close + 1 ..];
+    }
+    try out.appendSlice(ctx.arena, rest);
+    return out.items;
+}
+
+const inset_geometry: StringMap = .initComptime(.{
+    .{ "2xs", "inset 0 1px" }, .{ "xs", "inset 0 1px 1px" }, .{ "sm", "inset 0 2px 4px" },
+});
+
+/// `inset-shadow-*` and `inset-ring-*`, which parse as `inset` unless bracketed.
+pub fn insetShadow(ctx: *Context) Error!bool {
+    const text = ctx.value() orelse return false;
+    if (ctx.is("inset-shadow") and ctx.class.arbitrary) {
+        if (!hasSpace(text) and color.isLiteral(text)) return ctx.emit("--tc-inset-shadow-color", text);
+        return insetShadowLayer(ctx, try arbitraryInsetShadow(ctx, text));
+    }
+    if (ctx.is("inset-ring") and ctx.class.arbitrary) {
+        if (color.isLiteral(text)) return ctx.emit("--tc-inset-ring-color", text);
+        return insetRingLayer(ctx, text);
+    }
+    if (!ctx.is("inset") or ctx.class.arbitrary) return false;
+    if (std.mem.cutPrefix(u8, text, "shadow-")) |token| {
+        if (inset_geometry.get(token)) |geometry|
+            return insetShadowLayer(ctx, try ctx.print("{s} var(--tc-inset-shadow-color, rgb(0 0 0 / 0.05))", .{geometry}));
+        if (std.mem.eql(u8, token, "none")) return insetShadowLayer(ctx, "inset " ++ no_shadow);
+        return ctx.maybe("--tc-inset-shadow-color", try ctx.colorValue(token));
+    }
+    if (std.mem.eql(u8, text, "ring")) return insetRingLayer(ctx, "1px");
+    const token = std.mem.cutPrefix(u8, text, "ring-") orelse return false;
+    if (numbers.isDecimal(token)) return insetRingLayer(ctx, try ctx.print("{s}px", .{token}));
+    return ctx.maybe("--tc-inset-ring-color", try ctx.colorValue(token));
+}
+
+fn insetShadowLayer(ctx: *Context, shadow: []const u8) Error!bool {
+    try ctx.put("--tc-inset-shadow", shadow);
+    return ctx.emit("box-shadow", shadow_layers);
+}
+
+fn insetRingLayer(ctx: *Context, width: []const u8) Error!bool {
+    try ctx.put("--tc-inset-ring-shadow", try ctx.print("inset 0 0 0 {s} var(--tc-inset-ring-color, currentcolor)", .{width}));
+    return ctx.emit("box-shadow", shadow_layers);
+}
+
+/// Keep a trailing color overridable by `inset-shadow-<color>`.
+fn arbitraryInsetShadow(ctx: *const Context, text: []const u8) Error![]const u8 {
+    const trimmed = std.mem.trim(u8, text, &std.ascii.whitespace);
+    var depth: usize = 0;
+    var last: ?usize = null;
+    for (trimmed, 0..) |c, i| switch (c) {
+        '(' => depth += 1,
+        ')' => depth -|= 1,
+        ' ' => if (depth == 0) {
+            last = i;
+        },
+        else => {},
+    };
+    if (last) |at| {
+        const tail = trimmed[at + 1 ..];
+        if (!isLength(tail)) return ctx.print("inset {s} var(--tc-inset-shadow-color, {s})", .{ trimmed[0..at], tail });
+    }
+    return ctx.print("inset {s} var(--tc-inset-shadow-color, currentcolor)", .{text});
+}
+
+fn isLength(text: []const u8) bool {
+    if (std.mem.startsWith(u8, text, "calc(") or std.mem.startsWith(u8, text, "var(")) return true;
+    return numbers.leadingFloat(text) != null;
+}
+
+pub fn ring(ctx: *Context) Error!bool {
+    const text = ctx.value();
+    if (ctx.is("ring")) {
+        const width = width: {
+            const present = text orelse break :width "1px";
+            if (std.mem.eql(u8, present, "inset")) return ctx.emit("--tc-ring-inset", "inset");
+            if (try ctx.colorValue(present)) |found| return ctx.emit("--tc-ring-color", found);
+            if (std.mem.eql(u8, present, "0")) break :width "0";
+            break :width try context.pixels(ctx, present) orelse return false;
+        };
+        try ctx.put("--tc-ring-offset-shadow", "var(--tc-ring-inset,) 0 0 0 var(--tc-ring-offset-width, 0px) var(--tc-ring-offset-color, #fff)");
+        try ctx.put("--tc-ring-shadow", try ctx.print("var(--tc-ring-inset,) 0 0 0 calc({s} + var(--tc-ring-offset-width, 0px)) var(--tc-ring-color, currentcolor)", .{width}));
+        return ctx.emit("box-shadow", shadow_layers);
+    }
+    const present = text orelse return false;
+    if (ctx.is("ring-offset")) {
+        if (try ctx.colorValue(present)) |found| return ctx.emit("--tc-ring-offset-color", found);
+        return ctx.maybe("--tc-ring-offset-width", try context.pixels(ctx, present));
+    }
+    if (ctx.is("ring-opacity")) return ctx.maybe("--tc-ring-opacity", try opacityValue(ctx, present));
+    if (ctx.is("border-opacity")) return ctx.maybe("--tc-border-opacity", try opacityValue(ctx, present));
+    return false;
+}
+
+pub fn opacity(ctx: *Context) Error!bool {
+    if (!ctx.is("opacity")) return false;
+    return ctx.maybe("opacity", try opacityValue(ctx, ctx.value() orelse return false));
+}
+
+fn opacityValue(ctx: *const Context, text: []const u8) Error!?[]const u8 {
+    if (ctx.class.arbitrary) return text;
+    if (!numbers.isDecimal(text)) return null;
+    const percent = numbers.leadingFloat(text).?;
+    return if (percent <= 100) try numbers.print(ctx.arena, percent / 100) else null;
+}
+
+pub fn outline(ctx: *Context) Error!bool {
+    if (ctx.is("outline-offset")) {
+        const text = ctx.value() orelse return false;
+        if (!ctx.class.arbitrary and text[0] == '-') {
+            const width = try context.pixels(ctx, text[1..]) orelse return false;
+            return ctx.emitFormat("outline-offset", "-{s}", .{width});
+        }
+        return ctx.maybe("outline-offset", try context.pixels(ctx, text));
+    }
+    if (!ctx.is("outline")) return false;
+    const text = ctx.value() orelse return ctx.emit("outline-width", "1px");
+    if (context.oneOf(text, &.{ "none", "solid", "dashed", "dotted", "double" })) return ctx.emit("outline-style", text);
+    if (std.mem.eql(u8, text, "hidden")) {
+        try ctx.put("outline", "2px solid transparent");
+        return ctx.emit("outline-offset", "2px");
+    }
+    if (try ctx.colorValue(text)) |found| return ctx.emit("outline-color", found);
+    return ctx.maybe("outline-width", try context.pixels(ctx, text));
+}
+
+const text_shadows: StringMap = .initComptime(.{
+    .{ "sm", "0 1px 2px" }, .{ "DEFAULT", "0 1px 3px" }, .{ "md", "0 4px 6px" }, .{ "lg", "0 10px 15px" }, .{ "xl", "0 20px 25px" },
+});
+
+pub fn textShadow(ctx: *Context) Error!bool {
+    if (!ctx.is("text-shadow")) return false;
+    const text = ctx.value() orelse "DEFAULT";
+    if (std.mem.eql(u8, text, "none")) return ctx.emit("text-shadow", "none");
+    if (text_shadows.get(text)) |offsets|
+        return ctx.emitFormat("text-shadow", "{s} var(--tc-text-shadow-color, rgba(0, 0, 0, 0.05))", .{offsets});
+    if (ctx.class.arbitrary) return ctx.emit(if (hasSpace(text)) "text-shadow" else "--tc-text-shadow-color", text);
+    return ctx.maybe("--tc-text-shadow-color", try ctx.colorValue(text));
+}
+
+const blend_modes = [_][]const u8{
+    "normal",     "multiply",   "screen",     "overlay",   "darken", "lighten",    "color-dodge", "color-burn",
+    "hard-light", "soft-light", "difference", "exclusion", "hue",    "saturation", "color",       "luminosity",
+};
+
+pub fn blend(ctx: *Context) Error!bool {
+    const property = if (ctx.is("mix-blend")) "mix-blend-mode" else if (ctx.is("bg-blend")) "background-blend-mode" else return false;
+    const text = ctx.value() orelse return false;
+    return context.oneOf(text, &blend_modes) and try ctx.emit(property, text);
+}
+
+const filter_composed = "var(--tc-blur, ) var(--tc-brightness, ) var(--tc-contrast, ) var(--tc-grayscale, ) var(--tc-hue-rotate, ) var(--tc-invert, ) var(--tc-saturate, ) var(--tc-sepia, ) var(--tc-drop-shadow, )";
+const backdrop_composed = "var(--tc-backdrop-blur, ) var(--tc-backdrop-brightness, ) var(--tc-backdrop-contrast, ) var(--tc-backdrop-grayscale, ) var(--tc-backdrop-hue-rotate, ) var(--tc-backdrop-invert, ) var(--tc-backdrop-opacity, ) var(--tc-backdrop-saturate, ) var(--tc-backdrop-sepia, )";
+
+const blur_sizes: StringMap = .initComptime(.{
+    .{ "none", "0" },  .{ "sm", "4px" },  .{ "DEFAULT", "8px" }, .{ "md", "12px" },
+    .{ "lg", "16px" }, .{ "xl", "24px" }, .{ "2xl", "40px" },    .{ "3xl", "64px" },
+});
+
+const drop_shadows: StringMap = .initComptime(.{
+    .{ "sm", "drop-shadow(0 1px 1px rgb(0 0 0 / 0.05))" },
+    .{ "DEFAULT", "drop-shadow(0 1px 2px rgb(0 0 0 / 0.1)) drop-shadow(0 1px 1px rgb(0 0 0 / 0.06))" },
+    .{ "md", "drop-shadow(0 4px 3px rgb(0 0 0 / 0.07)) drop-shadow(0 2px 2px rgb(0 0 0 / 0.06))" },
+    .{ "lg", "drop-shadow(0 10px 8px rgb(0 0 0 / 0.04)) drop-shadow(0 4px 3px rgb(0 0 0 / 0.1))" },
+    .{ "xl", "drop-shadow(0 20px 13px rgb(0 0 0 / 0.03)) drop-shadow(0 8px 5px rgb(0 0 0 / 0.08))" },
+    .{ "2xl", "drop-shadow(0 25px 25px rgb(0 0 0 / 0.15))" },
+    .{ "none", "drop-shadow(0 0 #0000)" },
+});
+
+pub fn filter(ctx: *Context) Error!bool {
+    if (std.mem.cutPrefix(u8, ctx.class.utility, "backdrop-")) |function| {
+        const result = try filterFunction(ctx, function, true) orelse return false;
+        try ctx.put(try ctx.print("--tc-backdrop-{s}", .{function}), result);
+        try ctx.put("-webkit-backdrop-filter", backdrop_composed);
+        return ctx.emit("backdrop-filter", backdrop_composed);
+    }
+    if (ctx.is("drop-shadow")) {
+        const text = ctx.value() orelse "DEFAULT";
+        if (drop_shadows.get(text)) |shadow| return emitFilter(ctx, "drop-shadow", shadow);
+        if (ctx.class.arbitrary and (hasSpace(text) or !color.isLiteral(text)))
+            return emitFilter(ctx, "drop-shadow", try ctx.print("drop-shadow({s})", .{text}));
+        if (std.mem.eql(u8, text, "auto")) return false;
+        return ctx.maybe("--tc-drop-shadow-color", if (ctx.class.arbitrary) text else try ctx.colorValue(text));
+    }
+    return emitFilter(ctx, ctx.class.utility, try filterFunction(ctx, ctx.class.utility, false) orelse return false);
+}
+
+fn emitFilter(ctx: *Context, function: []const u8, text: []const u8) Error!bool {
+    try ctx.put(try ctx.print("--tc-{s}", .{function}), text);
+    return ctx.emit("filter", filter_composed);
+}
+
+fn filterFunction(ctx: *const Context, function: []const u8, backdrop: bool) Error!?[]const u8 {
+    if (std.mem.eql(u8, function, "blur")) {
+        const text = ctx.value() orelse "DEFAULT";
+        const size = blur_sizes.get(text) orelse try context.pixels(ctx, text) orelse return null;
+        return try ctx.print("blur({s})", .{size});
+    }
+    const text = ctx.value() orelse return null;
+    if (std.mem.eql(u8, function, "hue-rotate")) {
+        if (ctx.class.arbitrary) return try ctx.print("hue-rotate({s})", .{text});
+        return if (numbers.isSignedDecimal(text)) try ctx.print("hue-rotate({s}deg)", .{text}) else null;
+    }
+    const known = context.oneOf(function, &.{ "brightness", "contrast", "grayscale", "invert", "saturate", "sepia" }) or
+        (backdrop and std.mem.eql(u8, function, "opacity"));
+    if (!known) return null;
+    if (ctx.class.arbitrary) return try ctx.print("{s}({s})", .{ function, text });
+    if (!numbers.isDecimal(text)) return null;
+    return try ctx.print("{s}({s})", .{ function, try numbers.print(ctx.arena, numbers.leadingFloat(text).? / 100) });
+}
