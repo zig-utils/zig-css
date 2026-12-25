@@ -91,6 +91,7 @@ pub fn minMaxSizing(ctx: *Context) Error!bool {
     const limit = limits.get(ctx.class.utility) orelse return false;
     const text = ctx.value() orelse return false;
     if (limit.lower and std.mem.eql(u8, text, "auto")) return ctx.emit(limit.property, "auto");
+    if (limit.lower and std.mem.eql(u8, text, "none")) return false; // only a maximum can be absent
     if (limit.horizontal and !limit.lower) {
         if (std.mem.eql(u8, text, "prose")) return ctx.emit(limit.property, "65ch");
         if (std.mem.cutPrefix(u8, text, "screen-")) |name| return ctx.maybe(limit.property, ctx.theme.screens.get(name));
