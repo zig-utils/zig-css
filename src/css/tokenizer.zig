@@ -94,6 +94,35 @@ fn endsInBackslash(text: []const u8) bool {
     return slashes % 2 == 1;
 }
 
+/// Whether `text` can stand inside a declaration or a selector without
+/// changing where that ends.
+pub fn isSelfContained(text: []const u8) bool {
+    var buffer: [64]Kind = undefined;
+    var open: std.ArrayList(Kind) = .initBuffer(&buffer);
+    var lexer: Tokenizer = .{ .source = text };
+    while (true) {
+        const token = lexer.next();
+        const word = token.slice(text);
+        const closer: Kind = switch (token.kind) {
+            .eof => return open.items.len == 0,
+            .function, .left_paren => .right_paren,
+            .left_square => .right_square,
+            .left_curly => .right_curly,
+            .right_paren, .right_square, .right_curly => {
+                if (open.pop() != token.kind) return false;
+                continue;
+            },
+            .semicolon => if (open.items.len == 0) return false else continue,
+            .bad_string, .bad_url => return false,
+            .string => if (word.len < 2 or word[word.len - 1] != word[0] or endsInBackslash(word[0 .. word.len - 1])) return false else continue,
+            .url => if (!std.mem.endsWith(u8, word, ")") or endsInBackslash(word[0 .. word.len - 1])) return false else continue,
+            .comment => if (word.len < 4 or !std.mem.endsWith(u8, word, "*/")) return false else continue,
+            else => if (endsInBackslash(word)) return false else continue,
+        };
+        open.appendBounded(closer) catch return false;
+    }
+}
+
 const byte_order_mark = "\u{FEFF}";
 
 /// `text` without the mark some editors put at the start of a file.
@@ -326,4 +355,9 @@ test complete {
         .{ "/* x", "/* x*/" },
         .{ "'x'", "'x'" },
     }) |case| try std.testing.expectEqualStrings(case[1], try complete(arena.allocator(), case[0]));
+}
+
+test isSelfContained {
+    for ([_][]const u8{ "", "a:b", "'a;b'", "url(data:image/png;base64,x)", "f([1]{;})", "\\;", "a\\_b" }) |text| try std.testing.expect(isSelfContained(text));
+    for ([_][]const u8{ ";", "&quot;x", "'a", "'a\\'", "url(a", "(", ")", "([)]", "}", "/*", "a\\" }) |text| try std.testing.expect(!isSelfContained(text));
 }

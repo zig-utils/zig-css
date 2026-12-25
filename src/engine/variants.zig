@@ -132,6 +132,8 @@ pub const Applied = struct {
 
     /// `[&_p]`, `[@media(hover)]` or `[@supports(display:grid)]`.
     fn applyArbitrary(self: *Applied, inner: []const u8) Error!bool {
+        // A brace would start the block early.
+        if (std.mem.findAny(u8, inner, "{}") != null) return false;
         if (startsWith(u8, inner, "@")) {
             if (std.mem.cutPrefix(u8, inner, "@media")) |rest| {
                 const condition = std.mem.trim(u8, rest, " ");

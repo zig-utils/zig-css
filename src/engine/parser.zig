@@ -5,6 +5,7 @@ const Allocator = std.mem.Allocator;
 const Error = Allocator.Error;
 const numbers = @import("numbers.zig");
 const tables = @import("data/tables.zig");
+const tokenizer = @import("../css/tokenizer.zig");
 const ParsedClass = @import("types.zig").ParsedClass;
 
 /// Utilities that are a single word even though they contain a dash.
@@ -211,9 +212,11 @@ fn isName(text: []const u8) bool {
     return true;
 }
 
-/// The inside of `[...]`, unless it is empty or the brackets are not a pair.
+/// The inside of `[...]`, unless it is empty, the brackets are not a pair or
+/// it would end the rule it is put in.
 pub fn bracketed(text: []const u8) ?[]const u8 {
-    return enclosed(text, '[', ']');
+    const inner = enclosed(text, '[', ']') orelse return null;
+    return if (tokenizer.isSelfContained(inner)) inner else null;
 }
 
 fn enclosed(text: []const u8, open: u8, close: u8) ?[]const u8 {
@@ -437,6 +440,8 @@ test bracketed {
     try std.testing.expectEqualStrings("a[b]", bracketed("[a[b]]").?);
     try std.testing.expectEqual(null, bracketed("[a]/[b]"));
     try std.testing.expectEqual(null, bracketed("[]"));
+    try std.testing.expectEqual(null, bracketed("[&amp;>p]"));
+    try std.testing.expectEqual(null, bracketed("['a]"));
 }
 
 test "odd class names" {
