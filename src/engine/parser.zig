@@ -179,6 +179,7 @@ fn parseArbitraryValue(arena: Allocator, parsed: *ParsedClass, token: []const u8
     if (negative) value = try numbers.negate(arena, value);
     if (modifier) |text| {
         const fraction = try unwrap(arena, text);
+        parsed.modified = true;
         parsed.modifier_arbitrary = fraction != null;
         value = try std.fmt.allocPrint(arena, "{s}/{s}", .{ value, fraction orelse text });
     }

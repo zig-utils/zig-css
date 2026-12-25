@@ -20,6 +20,8 @@ pub const ParsedClass = struct {
     important: bool = false,
     /// The value was written in brackets, as in `w-[10px]`.
     arbitrary: bool = false,
+    /// The value in brackets was followed by a modifier, as in `bg-[#fff]/50`.
+    modified: bool = false,
     /// The modifier after the value was in brackets, as in `bg-[#fff]/[0.5]`.
     modifier_arbitrary: bool = false,
     /// The hint in front of an arbitrary value, as in `text-[color:var(--x)]`.

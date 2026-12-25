@@ -42,16 +42,19 @@ pub fn colors(ctx: *Context) Error!bool {
     const property = color_properties.get(ctx.class.utility) orelse return false;
     const text = ctx.value() orelse return false;
     if (ctx.class.arbitrary) {
+        // Only a color can have an opacity.
+        const plain = !ctx.class.modified;
         if (ctx.class.type_hint) |hint| {
             const hinted = hinted_properties.get(ctx.class.utility).?;
-            return ctx.maybe(hinted.get(hint) orelse return false, text);
-        }
-        if (hasUnknownHint(text)) return false;
-        if (ctx.is("border") and ctx.kind(text) == .measure) return ctx.emit("border-width", text);
-        if (ctx.is("bg")) {
-            for (image_functions) |name| {
-                if (std.ascii.startsWithIgnoreCase(text, name)) return ctx.emit("background-image", text);
-            }
+            const named = hinted.get(hint) orelse return false;
+            if (plain) return ctx.emit(named, text);
+            if (!std.mem.eql(u8, hint, "color")) return false;
+        } else {
+            if (hasUnknownHint(text)) return false;
+            if (ctx.is("border") and ctx.kind(text) == .measure) return plain and try ctx.emit("border-width", text);
+            if (ctx.is("bg")) for (image_functions) |name| {
+                if (std.ascii.startsWithIgnoreCase(text, name)) return plain and try ctx.emit("background-image", text);
+            };
         }
     }
     const parts = color.split(text, ctx.class.modifier_arbitrary) orelse return false;
