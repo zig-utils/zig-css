@@ -94,9 +94,7 @@ pub const all = [_]Rule{
     layout.display,
 };
 
-/// The utilities that mean something with a value below zero. Others ignore a
-/// sign in front of brackets no more than one in front of a name: `-w-[10px]`
-/// is as meaningless as `-w-4`.
+/// The utilities that mean something with a value below zero.
 const signed = std.StaticStringMap(void).initComptime(.{
     .{"m"},         .{"mx"},            .{"my"},           .{"mt"},                .{"mr"},          .{"mb"},          .{"ml"},
     .{"ms"},        .{"me"},            .{"mbs"},          .{"mbe"},               .{"inset"},       .{"inset-x"},     .{"inset-y"},
@@ -111,9 +109,17 @@ const signed = std.StaticStringMap(void).initComptime(.{
     .{"delay"},     .{"animate-delay"}, .{"word-spacing"}, .{"stroke-dashoffset"}, .{"align"},
 });
 
-/// Whether `class` has a sign its utility cannot have.
+/// Whether `class` has a sign its utility cannot have, or nothing for it to
+/// apply to, as in `-flex`.
 pub fn isWronglySigned(class: *const ParsedClass) bool {
-    return class.arbitrary and class.base.len > 0 and class.base[0] == '-' and !signed.has(class.utility);
+    const name = std.mem.cutPrefix(u8, class.base, "-") orelse return false;
+    if (class.value != null and signed.has(class.utility)) return false;
+    // The angle in `-bg-linear-45` is part of the value of `bg`.
+    for ([_][]const u8{ "bg-linear-", "bg-conic-", "mask-linear-", "mask-conic-" }) |family| {
+        const angle = std.mem.cutPrefix(u8, name, family) orelse continue;
+        if (angle.len > 0 and std.ascii.isDigit(angle[0])) return false;
+    }
+    return true;
 }
 
 /// `[property:value]`

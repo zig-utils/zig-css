@@ -3,6 +3,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Error = Allocator.Error;
+const color = @import("color.zig");
 const numbers = @import("numbers.zig");
 const tables = @import("data/tables.zig");
 const tokenizer = @import("../css/tokenizer.zig");
@@ -97,13 +98,16 @@ const type_hints = [_][]const u8{
 /// Everything the result does not borrow from `raw` is allocated in `arena`.
 pub fn parse(arena: Allocator, raw: []const u8) Error!ParsedClass {
     var important = false;
-    var clean = raw;
-    if (std.mem.startsWith(u8, clean, "!")) {
-        important = true;
-        clean = clean[1..];
-    }
-    const segments = try splitTopLevel(arena, clean, ':');
+    const segments = try splitTopLevel(arena, raw, ':');
     var token = segments[segments.len - 1];
+    var variants = segments[0 .. segments.len - 1];
+    // `!p-4` and `hover:!p-4`, or Tailwind v4's `p-4!`; `!hover:p-4` as well.
+    if (variants.len > 0 and variants[0].len > 1 and variants[0][0] == '!') {
+        important = true;
+        const copy = try arena.dupe([]const u8, variants);
+        copy[0] = copy[0][1..];
+        variants = copy;
+    }
     if (token.len > 1 and token[0] == '!') {
         important = true;
         token = token[1..];
@@ -116,7 +120,7 @@ pub fn parse(arena: Allocator, raw: []const u8) Error!ParsedClass {
     var parsed: ParsedClass = .{
         .raw = raw,
         .base = token,
-        .variants = segments[0 .. segments.len - 1],
+        .variants = variants,
         .utility = token,
         .important = important,
     };
@@ -135,11 +139,12 @@ pub fn parse(arena: Allocator, raw: []const u8) Error!ParsedClass {
     return parsed;
 }
 
-/// `[mask-type:luminance]`
+/// `[mask-type:luminance]`, `[--Any_name:1px]`
 fn parseArbitraryProperty(arena: Allocator, parsed: *ParsedClass, token: []const u8) Error!bool {
     const inner = bracketed(token) orelse return false;
     const property, const value = std.mem.cutScalar(u8, inner, ':') orelse return false;
-    if (!isName(property) or value.len == 0) return false;
+    if (!isName(property) and !isVariable(property)) return false;
+    if (value.len == 0) return false;
     parsed.utility = property;
     parsed.value = try decodeArbitrary(arena, value);
     parsed.arbitrary = true;
@@ -177,12 +182,13 @@ fn parseArbitraryValue(arena: Allocator, parsed: *ParsedClass, token: []const u8
         }
     }
     // `w-[--x]`, from before there was `w-(--x)`. Only a few properties take the name itself.
-    if (std.mem.startsWith(u8, value, "--") and value.len > 2 and !contains(&.{ "transition", "will-change", "animate" }, name)) {
-        for (value) |c| {
-            if (!std.ascii.isAlphanumeric(c) and c != '-' and c != '_' and c < 0x80) break;
-        } else value = try std.fmt.allocPrint(arena, "var({s})", .{value});
+    if (isVariable(value) and !contains(&.{ "transition", "will-change", "animate" }, name))
+        value = try std.fmt.allocPrint(arena, "var({s})", .{value});
+    if (!isPossibleValue(value)) return false;
+    if (negative) {
+        if (!hasOpposite(value)) return false;
+        value = try numbers.negate(arena, value);
     }
-    if (negative) value = try numbers.negate(arena, value);
     if (modifier) |text| {
         const fraction = try unwrap(arena, text);
         parsed.modified = true;
@@ -217,6 +223,46 @@ fn isName(text: []const u8) bool {
     if (text.len == 0) return false;
     for (text) |c| if (!std.ascii.isLower(c) and c != '-') return false;
     return true;
+}
+
+/// `--x`
+fn isVariable(text: []const u8) bool {
+    const name = std.mem.cutPrefix(u8, text, "--") orelse return false;
+    for (name) |c| if (!std.ascii.isAlphanumeric(c) and c != '-' and c != '_' and c < 0x80) return false;
+    return name.len > 0;
+}
+
+/// Whether a utility can have `value` in its brackets. Only a custom property
+/// can hold a block: a template's `w-[{{ size }}px]` stands for a class that is
+/// not known here, as dots do in prose. Only colors start with a `#`.
+fn isPossibleValue(value: []const u8) bool {
+    if (std.mem.findNone(u8, value, ".") == null) return false;
+    if (value[0] == '#') {
+        const end = for (value[1..], 1..) |c, i| {
+            if (!std.ascii.isAlphanumeric(c) and c != '-') break i;
+        } else value.len;
+        if (!color.isHex(value[0..end])) return false;
+    }
+    var quote: u8 = 0;
+    for (value) |c| switch (c) {
+        '"', '\'' => if (quote == 0) {
+            quote = c;
+        } else if (quote == c) {
+            quote = 0;
+        },
+        '{', '}' => if (quote == 0) return false,
+        else => {},
+    };
+    return true;
+}
+
+/// Only a number or a function can be negative.
+fn hasOpposite(value: []const u8) bool {
+    const digits = if (value[0] == '-' or value[0] == '+') value[1..] else value;
+    if (digits.len > 0 and (std.ascii.isDigit(digits[0]) or digits[0] == '.')) return true;
+    const open = std.mem.findScalar(u8, value, '(') orelse return false;
+    for (value[0..open]) |c| if (!std.ascii.isAlphanumeric(c) and c != '-' and c != '_') return false;
+    return open > 0;
 }
 
 /// The inside of `[...]`, unless it is empty, the brackets are not a pair or
@@ -408,6 +454,11 @@ test "parse" {
         .{ "w-[--x]", "w", "var(--x)" },
         .{ "text-[length:--x]", "text", "var(--x)" },
         .{ "transition-[--x]", "transition", "--x" },
+        .{ "[--My_Var2:1px]", "--My_Var2", "1px" },
+        .{ "[--x:{a:b}]", "--x", "{a:b}" },
+        .{ "content-['{a}']", "content", "'{a}'" },
+        .{ "-mt-[-3px]", "mt", "3px" },
+        .{ "bg-[#FFF8]", "bg", "#FFF8" },
         .{ "-mt-(--x)", "mt", "calc(var(--x) * -1)" },
         .{ "border-t-(length:--x)", "border-t", "var(--x)" },
         .{ "bg-(--x)/(--y)", "bg", "var(--x)/var(--y)" },
@@ -432,6 +483,13 @@ test "variants and importance" {
         try std.testing.expectEqual(2, parsed.variants.len);
         try std.testing.expectEqualStrings("[&:hover]", parsed.variants[1]);
     }
+}
+
+test "values that mean nothing" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    for ([_][]const u8{ "w-[...]", "w-[{{x}}px]", "bg-[${x}]", "bg-[#12]", "text-[color:#ggg]", "shadow-[#12345_1px]", "-mt-[auto]" }) |class|
+        try std.testing.expect(!(try parse(arena.allocator(), class)).arbitrary);
 }
 
 test "type hints and modifiers" {
