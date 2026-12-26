@@ -3,6 +3,7 @@
 //! `*`, `?` and `[a-z]` stay within a name, `**` spans directories. As usual,
 //! wildcards skip names that start with a dot; `**` also skips
 //! `node_modules`. Name such a directory in the pattern to look inside.
+//! The path of a file is that file, even with brackets in it.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -80,6 +81,18 @@ pub const Set = struct {
             walker.path.clearRetainingCapacity();
             try walker.walk(root, base, if (std.mem.eql(u8, base, ".")) "" else base);
         }
+        // `app/[id]/page.tsx` as it is written.
+        for (self.patterns, matched) |pattern, *found| {
+            if (found.* or pattern.len == 0 or pattern[0] == '!') continue;
+            const stat = root.statFile(io, pattern, .{}) catch |err| switch (err) {
+                error.Canceled => return error.Canceled,
+                else => continue,
+            };
+            if (stat.kind != .file) continue;
+            found.* = true;
+            const path = try std.mem.join(arena, "/", try split(arena, pattern));
+            try walker.add(if (pattern[0] == '/') try std.mem.concat(arena, u8, &.{ "/", path }) else path);
+        }
 
         const files = walker.files.keys();
         std.mem.sort([]const u8, files, {}, struct {
@@ -152,7 +165,11 @@ const Walker = struct {
             self.matched[alternative.index] = true;
             wanted = true;
         };
-        if (!wanted) return;
+        if (wanted) try self.add(path);
+    }
+
+    /// Take the file, unless a pattern leaves it out.
+    fn add(self: *Walker, path: []const u8) Allocator.Error!void {
         const segments = if (self.set.exclude.len > 0) try split(self.arena, path) else &.{};
         for (self.set.exclude) |pattern| if (matches(pattern, segments)) return;
         try self.files.put(self.arena, path, {});
@@ -259,7 +276,7 @@ test "files" {
     defer tmp.cleanup();
     const io = std.testing.io;
     for ([_][]const u8{
-        "index.html", "src/a.ts", "src/deep/er/b.tsx", "src/deep/b.test.ts", "src/.hidden/c.ts", "src/node_modules/d.ts", "src/e.css",
+        "index.html", "src/a.ts", "src/deep/er/b.tsx", "src/deep/b.test.ts", "src/.hidden/c.ts", "src/node_modules/d.ts", "src/e.css", "app/[id]/f.js",
     }) |path| {
         if (std.fs.path.dirname(path)) |dir| try tmp.dir.createDirPath(io, dir);
         try tmp.dir.writeFile(io, .{ .sub_path = path, .data = "" });
@@ -267,5 +284,7 @@ test "files" {
     try expectFound(tmp.dir, &.{"./src/**/*.{ts,tsx}"}, &.{ "src/a.ts", "src/deep/b.test.ts", "src/deep/er/b.tsx" }, &.{});
     try expectFound(tmp.dir, &.{ "**/*.ts", "!**/*.test.*", "*.html", "*.vue", "gone/*.js" }, &.{ "index.html", "src/a.ts" }, &.{ "*.vue", "gone/*.js" });
     try expectFound(tmp.dir, &.{ "src/node_modules/*.ts", "src/.hidden/**", "index.html" }, &.{ "index.html", "src/.hidden/c.ts", "src/node_modules/d.ts" }, &.{});
+    try expectFound(tmp.dir, &.{"./app/[id]/f.js"}, &.{"app/[id]/f.js"}, &.{});
+    try expectFound(tmp.dir, &.{ "app/[id]/f.js", "!app/**", "app/[id]" }, &.{}, &.{"app/[id]"});
     try expectFound(tmp.dir, &.{ "src/*/*.ts", "src/deep/**" }, &.{ "src/deep/b.test.ts", "src/deep/er/b.tsx", "src/node_modules/d.ts" }, &.{});
 }
