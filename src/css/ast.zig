@@ -18,7 +18,7 @@ pub const Data = union(enum) {
     atrule: struct { name: []const u8, prelude: ?*Node, block: ?*Node },
     atrule_prelude: List,
     block: List,
-    declaration: struct { property: []const u8, value: *Node, important: bool },
+    declaration: Declaration,
     declaration_list: List,
     value: List,
 
@@ -50,6 +50,7 @@ pub const Data = union(enum) {
     /// Text kept as it was written.
     raw: []const u8,
 
+    pub const Declaration = struct { property: []const u8, value: *Node, important: bool };
     pub const Function = struct { name: []const u8, children: ?List };
 
     fn typeName(self: Data) []const u8 {

@@ -111,8 +111,9 @@ const Parser = struct {
             .eof => break,
             .comment => try children.append(self.arena, try self.comment()),
             .at_keyword => try children.append(self.arena, try self.atrule()),
-            .whitespace, .cdo, .cdc, .right_curly, .semicolon => self.index += 1,
-            else => try children.append(self.arena, try self.rule()),
+            .whitespace, .cdo, .cdc => self.index += 1,
+            // Between rules, a stray `}` or `;` is part of the next one's selector.
+            else => try children.append(self.arena, try self.rule(self.findBlock())),
         };
         return self.node(.{ .stylesheet = children.items }, 0, @intCast(self.source.len));
     }
@@ -155,6 +156,23 @@ const Parser = struct {
         return end;
     }
 
+    /// Like `findEnd`, for what only a `{` ends.
+    fn findBlock(self: *const Parser) usize {
+        var depth: usize = 0;
+        var end = self.index;
+        for (self.tokens[self.index..], self.index..) |current, i| {
+            switch (current.kind) {
+                .eof => break,
+                .left_paren, .function, .left_square => depth += 1,
+                .right_paren, .right_square => depth -|= 1,
+                .left_curly => if (depth == 0) break,
+                else => {},
+            }
+            if (current.kind != .whitespace and current.kind != .comment) end = i + 1;
+        }
+        return end;
+    }
+
     fn raw(self: *Parser, first: usize, last: usize) Error!*Node {
         if (first == last) return self.node(.{ .raw = "" }, self.tokens[first].start, self.tokens[first].start);
         const start = self.tokens[first].start;
@@ -162,9 +180,9 @@ const Parser = struct {
         return self.node(.{ .raw = self.source[start..end] }, start, end);
     }
 
-    fn rule(self: *Parser) Error!*Node {
+    /// The rule whose selector ends at `last`.
+    fn rule(self: *Parser, last: usize) Error!*Node {
         const first = self.index;
-        const last = self.findEnd();
         const prelude = try self.selectorList(last) orelse try self.raw(first, last);
         self.index = last;
         self.skipSpace();
@@ -199,7 +217,7 @@ const Parser = struct {
             .at_keyword => try children.append(self.arena, try self.atrule()),
             else => {
                 const start = self.index;
-                const child = if (self.isRule()) try self.rule() else try self.declaration();
+                const child = if (self.isRule()) try self.rule(self.findEnd()) else try self.declaration();
                 try children.append(self.arena, child);
                 if (self.index == start) self.index += 1;
             },
@@ -371,6 +389,9 @@ const Parser = struct {
                 self.index += 1;
                 continue;
             }
+            // `a/**/b` is two names in a row, not `ab`.
+            const apart = current.kind == .ident and self.index > 0 and self.tokens[self.index - 1].kind == .comment;
+            if (apart and !spaced and children.items.len > 0 and children.items[children.items.len - 1].data != .combinator) return null;
             const char = self.source[current.start];
             const column = self.isDelim(self.index, '|') and self.isDelim(self.index + 1, '|');
             if (column or (current.kind == .delim and (char == '>' or char == '+' or char == '~'))) {

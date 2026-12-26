@@ -56,6 +56,9 @@ const Printer = struct {
     out: std.ArrayList(u8) = .empty,
     /// The declaration being printed takes colors.
     colors: bool = false,
+    /// The value being printed belongs to a declaration whose zeros do not need
+    /// a unit.
+    unitless_zeros: bool = false,
     /// How many functions around the current value do math, where `0px` and
     /// `0` are different things.
     math: usize = 0,
@@ -66,7 +69,8 @@ const Printer = struct {
 
     fn node(self: *Printer, current: *const Node) Error!void {
         switch (current.data) {
-            .stylesheet, .block, .declaration_list => |children| try self.statements(children),
+            .stylesheet => |children| try self.statements(children, true),
+            .block, .declaration_list => |children| try self.statements(children, false),
             .rule => |rule| {
                 try self.node(rule.prelude);
                 try self.braces(rule.block);
@@ -84,7 +88,11 @@ const Printer = struct {
                 try self.text(declaration.property);
                 try self.text(":");
                 self.colors = color_properties.has(declaration.property);
-                defer self.colors = false;
+                self.unitless_zeros = !length_properties.has(declaration.property);
+                defer {
+                    self.colors = false;
+                    self.unitless_zeros = false;
+                }
                 const before = self.out.items.len;
                 try self.node(declaration.value);
                 // `--x:;` is invalid in older browsers.
@@ -135,7 +143,7 @@ const Printer = struct {
             .dimension => |dimension| {
                 const start = self.out.items.len;
                 try self.number(dimension.value);
-                const zero = self.options.minify and self.math == 0 and std.mem.eql(u8, self.out.items[start..], "0");
+                const zero = self.options.minify and self.unitless_zeros and self.math == 0 and std.mem.eql(u8, self.out.items[start..], "0");
                 if (!zero or !lengths.has(dimension.unit)) try self.text(dimension.unit);
             },
             .hash => |name| try self.hash(name),
@@ -154,10 +162,14 @@ const Printer = struct {
                 try self.text(")");
             },
             .function => |function| {
-                if (self.options.minify) if (rgbHex(current)) |hex| return self.hash(&hex);
-                const is_math = math_functions.has(function.name);
+                // In `@supports (color: rgb(0 0 0))` the notation is what matters.
+                if (self.options.minify and self.unitless_zeros) if (rgbHex(current)) |hex| return self.hash(&hex);
+                const is_math = std.mem.startsWith(u8, function.name, "--") or math_functions.has(function.name);
                 self.math += @intFromBool(is_math);
                 defer self.math -= @intFromBool(is_math);
+                const colors = self.colors;
+                self.colors = colors and !name_functions.has(function.name);
+                defer self.colors = colors;
                 try self.text(function.name);
                 try self.text("(");
                 if (function.children) |children| try self.values(children, .inside);
@@ -207,11 +219,15 @@ const Printer = struct {
         try self.text(")");
     }
 
-    fn statements(self: *Printer, children: ast.List) Error!void {
+    fn statements(self: *Printer, children: ast.List, top: bool) Error!void {
         var separate = false;
         for (children, 0..) |child, i| {
             if (child.data == .comment and !keepsComment(self.options, child.data.comment)) continue;
-            if (self.options.minify and (isEmpty(self.options, child) or isOverridden(child, children[i + 1 ..]))) continue;
+            if (self.options.minify) {
+                // Without a block after it, text between rules is nothing.
+                if (top and child.data == .raw) continue;
+                if (isEmpty(self.options, child) or isOverridden(children, i)) continue;
+            }
             if (separate) try self.text(";");
             try self.node(child);
             separate = child.data == .declaration or (child.data == .raw and !std.mem.endsWith(u8, child.data.raw, ";"));
@@ -258,15 +274,21 @@ const Printer = struct {
 
     fn raw(self: *Printer, value: []const u8) Error!void {
         var lexer: tokenizer.Tokenizer = .{ .source = value };
-        var spaced = false;
+        var gap: []const u8 = "";
+        var first = true;
         while (true) {
             const token = lexer.next();
             switch (token.kind) {
                 .eof => return,
-                .whitespace, .comment => spaced = true,
+                .whitespace => gap = " ",
+                // Nothing but a comment may be what separates two names.
+                .comment => if (gap.len == 0) {
+                    gap = "/**/";
+                },
                 else => {
-                    if (spaced and !std.mem.endsWith(u8, self.out.items, "\n")) try self.text(" ");
-                    spaced = false;
+                    if (!first and !std.mem.endsWith(u8, self.out.items, "\n")) try self.text(gap);
+                    gap = "";
+                    first = false;
                     const word = token.slice(value);
                     try self.text(word);
                     if (tokenizer.needsNewline(word)) try self.text("\n");
@@ -281,8 +303,10 @@ const Printer = struct {
         var mantissa = value[0..exponent];
         const negative = mantissa[0] == '-';
         if (mantissa[0] == '-' or mantissa[0] == '+') {
-            // In math a sign may be what separates two values.
+            // A sign may be what separates two values, as in `U+26` and in math.
             if (self.math > 0) return self.text(value);
+            const attached = self.out.items.len > 0 and std.mem.findScalar(u8, " ,/(:\n", self.out.items[self.out.items.len - 1]) == null;
+            if (attached and !negative) return self.text(value);
             mantissa = mantissa[1..];
         }
         if (std.mem.findScalar(u8, mantissa, '.') != null) mantissa = std.mem.trimEnd(u8, std.mem.trimEnd(u8, mantissa, "0"), ".");
@@ -294,13 +318,11 @@ const Printer = struct {
     }
 
     fn hash(self: *Printer, name: []const u8) Error!void {
-        if (self.options.minify and self.colors) if (color_hashes.get(name)) |shorter| return self.text(shorter);
+        var buffer: [4]u8 = undefined;
+        const digits = if (self.options.minify) shortHex(name, &buffer) else name;
+        if (self.options.minify and self.colors) if (color_hashes.get(digits)) |shorter| return self.text(shorter);
         try self.text("#");
-        if (!self.options.minify or (name.len != 6 and name.len != 8) or !isHex(name)) return self.text(name);
-        var i: usize = 0;
-        while (i < name.len) : (i += 2) if (std.ascii.toLower(name[i]) != std.ascii.toLower(name[i + 1])) return self.text(name);
-        i = 0;
-        while (i < name.len) : (i += 2) try self.out.append(self.gpa, name[i]);
+        try self.text(digits);
     }
 };
 
@@ -328,28 +350,72 @@ fn isEmpty(options: Options, node: *const Node) bool {
     return true;
 }
 
-/// Whether one of the declarations in `later` always replaces `node`. A value
-/// some browsers do not know is no replacement: the earlier one is then the
-/// fallback for them.
-fn isOverridden(node: *const Node, later: ast.List) bool {
-    if (node.data != .declaration) return false;
-    const declaration = node.data.declaration;
-    for (later) |other| {
+/// Whether another of the declarations always replaces the one at `index`. A
+/// value some browsers do not know is no replacement: the earlier one is then
+/// the fallback for them.
+fn isOverridden(children: ast.List, index: usize) bool {
+    if (children[index].data != .declaration) return false;
+    const declaration = children[index].data.declaration;
+    for (children[index + 1 ..]) |other| {
         if (other.data != .declaration) {
             // Rules in between make the order matter.
             if (other.data == .comment) continue;
-            return false;
+            break;
         }
         const next = other.data.declaration;
-        if (!std.mem.eql(u8, declaration.property, next.property)) continue;
-        if (declaration.important and !next.important) continue;
-        if (isUniversal(next.value)) return true;
+        if (!sameProperty(declaration.property, next.property) or (declaration.important and !next.important)) continue;
+        if (isUniversal(next) or (declaration.important == next.important and sameValue(declaration.value, next.value))) return true;
+    }
+    if (declaration.important) return false;
+    var i = index;
+    while (i > 0) {
+        i -= 1;
+        if (children[i].data == .comment) continue;
+        if (children[i].data != .declaration) break;
+        const previous = children[i].data.declaration;
+        if (previous.important and sameProperty(declaration.property, previous.property) and isUniversal(previous)) return true;
     }
     return false;
 }
 
-fn isUniversal(value: *const Node) bool {
-    const children = switch (value.data) {
+fn sameProperty(a: []const u8, b: []const u8) bool {
+    return if (std.mem.startsWith(u8, a, "--")) std.mem.eql(u8, a, b) else std.ascii.eqlIgnoreCase(a, b);
+}
+
+/// Whether two values were written with the same words.
+fn sameValue(a: *const Node, b: *const Node) bool {
+    if (std.meta.activeTag(a.data) != std.meta.activeTag(b.data)) return false;
+    switch (a.data) {
+        .value => |children| return sameValues(children, b.data.value),
+        .parentheses => |children| return sameValues(children, b.data.parentheses),
+        .brackets => |children| return sameValues(children, b.data.brackets),
+        .function => |function| {
+            const other = b.data.function;
+            return std.mem.eql(u8, function.name, other.name) and sameValues(function.children orelse &.{}, other.children orelse &.{});
+        },
+        .identifier, .hash, .number, .percentage, .operator, .raw => |text| return std.mem.eql(u8, text, switch (b.data) {
+            .identifier, .hash, .number, .percentage, .operator, .raw => |other| other,
+            else => unreachable,
+        }),
+        .dimension => |dimension| return std.mem.eql(u8, dimension.value, b.data.dimension.value) and std.mem.eql(u8, dimension.unit, b.data.dimension.unit),
+        .string => |string| return string.quote == b.data.string.quote and std.mem.eql(u8, string.text, b.data.string.text),
+        .url => |url| return url.quote == b.data.url.quote and std.mem.eql(u8, url.text, b.data.url.text),
+        .whitespace => return true,
+        else => return false,
+    }
+}
+
+fn sameValues(a: ast.List, b: ast.List) bool {
+    if (a.len != b.len) return false;
+    for (a, b) |left, right| if (!sameValue(left, right)) return false;
+    return true;
+}
+
+/// Whether every browser knows the value.
+fn isUniversal(declaration: Data.Declaration) bool {
+    // Any text is a custom property's value.
+    if (std.mem.startsWith(u8, declaration.property, "--")) return true;
+    const children = switch (declaration.value.data) {
         .value => |children| children,
         else => return false,
     };
@@ -357,13 +423,43 @@ fn isUniversal(value: *const Node) bool {
     for (children) |child| switch (child.data) {
         .whitespace, .number, .percentage => {},
         .hash => |name| if (name.len != 3 and name.len != 6) return false,
-        .dimension => |dimension| {
-            const known: std.StaticStringMap(void) = .initComptime(.{ .{"px"}, .{"em"}, .{"rem"}, .{"pt"}, .{"s"}, .{"ms"}, .{"deg"} });
-            if (!known.has(dimension.unit)) return false;
-        },
+        .dimension => |dimension| if (!universal_units.has(dimension.unit)) return false,
+        .identifier => |name| if (!universal_keywords.has(name)) return false,
         else => return false,
     };
     return true;
+}
+
+const universal_units: std.StaticStringMapWithEql(void, std.static_string_map.eqlAsciiIgnoreCase) = .initComptime(.{
+    .{"px"}, .{"em"}, .{"rem"}, .{"ex"}, .{"pt"}, .{"pc"}, .{"in"}, .{"cm"}, .{"mm"}, .{"s"}, .{"ms"}, .{"deg"},
+});
+
+const universal_keywords: std.StaticStringMapWithEql(void, std.static_string_map.eqlAsciiIgnoreCase) = .initComptime(.{
+    .{"none"},     .{"auto"},       .{"inherit"},   .{"normal"},    .{"hidden"},       .{"visible"},  .{"collapse"},
+    .{"scroll"},   .{"block"},      .{"inline"},    .{"absolute"},  .{"inline-block"}, .{"relative"}, .{"fixed"},
+    .{"static"},   .{"left"},       .{"right"},     .{"center"},    .{"top"},          .{"bottom"},   .{"middle"},
+    .{"baseline"}, .{"both"},       .{"justify"},   .{"solid"},     .{"dashed"},       .{"dotted"},   .{"double"},
+    .{"bold"},     .{"italic"},     .{"underline"}, .{"uppercase"}, .{"lowercase"},    .{"nowrap"},   .{"pre"},
+    .{"pointer"},  .{"capitalize"}, .{"default"},   .{"aqua"},      .{"transparent"},  .{"black"},    .{"blue"},
+    .{"fuchsia"},  .{"gray"},       .{"green"},     .{"lime"},      .{"maroon"},       .{"navy"},     .{"olive"},
+    .{"orange"},   .{"purple"},     .{"red"},       .{"silver"},    .{"teal"},         .{"white"},    .{"yellow"},
+});
+
+/// Hexadecimal digits without an alpha that says opaque, and one digit for two
+/// where they are the same.
+fn shortHex(name: []const u8, buffer: *[4]u8) []const u8 {
+    if (!isHex(name) or (name.len != 4 and name.len != 6 and name.len != 8)) return name;
+    var digits = name;
+    const doubled = name.len > 4 and for (0..name.len / 2) |i| {
+        if (std.ascii.toLower(name[i * 2]) != std.ascii.toLower(name[i * 2 + 1])) break false;
+    } else true;
+    if (doubled) {
+        for (buffer[0 .. name.len / 2], 0..) |*digit, i| digit.* = name[i * 2];
+        digits = buffer[0 .. name.len / 2];
+    }
+    if (digits.len == 4 and std.ascii.toLower(digits[3]) == 'f') return digits[0..3];
+    if (digits.len == 8 and std.ascii.eqlIgnoreCase(digits[6..], "ff")) return digits[0..6];
+    return digits;
 }
 
 fn isHex(text: []const u8) bool {
@@ -383,12 +479,21 @@ fn rgbHex(node: *const Node) ?[6]u8 {
     if (!std.ascii.eqlIgnoreCase(function.name, "rgb") and !std.ascii.eqlIgnoreCase(function.name, "rgba")) return null;
     var channels: [4]f64 = undefined;
     var count: usize = 0;
+    var commas = false;
+    var percentages: usize = 0;
     for (function.children.?) |child| {
         const value = switch (child.data) {
             .whitespace => continue,
-            .operator => |operator| if (operator[0] == ',' or operator[0] == '/') continue else return null,
+            .operator => |operator| {
+                if (operator[0] != ',' and operator[0] != '/') return null;
+                commas = commas or operator[0] == ',';
+                continue;
+            },
             .number => |text| std.fmt.parseFloat(f64, text) catch return null,
-            .percentage => |text| (std.fmt.parseFloat(f64, text) catch return null) * @as(f64, if (count < 3) 2.55 else 0.01),
+            .percentage => |text| percentage: {
+                percentages += @intFromBool(count < 3);
+                break :percentage (std.fmt.parseFloat(f64, text) catch return null) * @as(f64, if (count < 3) 255 else 1) / 100;
+            },
             else => return null,
         };
         if (count == channels.len) return null;
@@ -396,6 +501,8 @@ fn rgbHex(node: *const Node) ?[6]u8 {
         count += 1;
     }
     if (count < 3 or (count == 4 and channels[3] < 1)) return null;
+    // With commas, numbers and percentages do not mix.
+    if (commas and percentages % 3 != 0) return null;
     var result: [6]u8 = undefined;
     for (channels[0..3], 0..) |channel, i| {
         const byte: u8 = @intFromFloat(std.math.clamp(@round(channel), 0, 255));
@@ -406,9 +513,14 @@ fn rgbHex(node: *const Node) ?[6]u8 {
 
 /// Hexadecimal colors whose name is shorter.
 const color_hashes: std.StaticStringMapWithEql([]const u8, std.static_string_map.eqlAsciiIgnoreCase) = .initComptime(.{
-    .{ "f00", "red" },      .{ "ff0000", "red" },    .{ "000080", "navy" },   .{ "008080", "teal" },
-    .{ "008000", "green" }, .{ "800000", "maroon" }, .{ "808000", "olive" },  .{ "800080", "purple" },
-    .{ "808080", "gray" },  .{ "c0c0c0", "silver" }, .{ "ffa500", "orange" },
+    .{ "f00", "red" },       .{ "000080", "navy" },   .{ "008000", "green" },  .{ "008080", "teal" },
+    .{ "4b0082", "indigo" }, .{ "800000", "maroon" }, .{ "800080", "purple" }, .{ "808000", "olive" },
+    .{ "808080", "gray" },   .{ "a0522d", "sienna" }, .{ "a52a2a", "brown" },  .{ "c0c0c0", "silver" },
+    .{ "cd853f", "peru" },   .{ "d2b48c", "tan" },    .{ "da70d6", "orchid" }, .{ "dda0dd", "plum" },
+    .{ "ee82ee", "violet" }, .{ "f0e68c", "khaki" },  .{ "f0ffff", "azure" },  .{ "f5deb3", "wheat" },
+    .{ "f5f5dc", "beige" },  .{ "fa8072", "salmon" }, .{ "faf0e6", "linen" },  .{ "ff6347", "tomato" },
+    .{ "ff7f50", "coral" },  .{ "ffa500", "orange" }, .{ "ffc0cb", "pink" },   .{ "ffd700", "gold" },
+    .{ "ffe4c4", "bisque" }, .{ "fffafa", "snow" },   .{ "fffff0", "ivory" },
 });
 
 /// Names whose hexadecimal form is shorter.
@@ -427,7 +539,18 @@ const color_properties: std.StaticStringMapWithEql(void, std.static_string_map.e
     .{"fill"},                    .{"stroke"},        .{"flood-color"},         .{"lighting-color"},
     .{"stop-color"},              .{"column-rule"},   .{"column-rule-color"},   .{"text-decoration"},
     .{"text-decoration-color"},   .{"text-emphasis"}, .{"text-emphasis-color"}, .{"text-shadow"},
-    .{"box-shadow"},              .{"accent-color"},  .{"scrollbar-color"},
+    .{"box-shadow"},              .{"accent-color"},  .{"scrollbar-color"},     .{"background-image"},
+});
+
+/// Declarations where `0` and `0px` are not the same: `flex: 0` sets how much an
+/// item grows, and `initial-value: 0` may not be of the type it is for.
+const length_properties: std.StaticStringMapWithEql(void, std.static_string_map.eqlAsciiIgnoreCase) = .initComptime(.{
+    .{"flex"}, .{"-webkit-flex"}, .{"-ms-flex"}, .{"initial-value"},
+});
+
+/// Functions where a name is a name, even in a color.
+const name_functions: std.StaticStringMapWithEql(void, std.static_string_map.eqlAsciiIgnoreCase) = .initComptime(.{
+    .{"env"}, .{"attr"}, .{"if"}, .{"style"},
 });
 
 /// Units a zero does not need.
@@ -442,9 +565,9 @@ const lengths: std.StaticStringMapWithEql(void, std.static_string_map.eqlAsciiIg
 /// Functions that calculate, and those that pass text on to somewhere that
 /// might.
 const math_functions: std.StaticStringMapWithEql(void, std.static_string_map.eqlAsciiIgnoreCase) = .initComptime(.{
-    .{"calc"}, .{"min"},  .{"max"},   .{"clamp"},     .{"round"},        .{"mod"},      .{"rem"}, .{"sin"}, .{"cos"}, .{"tan"},  .{"asin"},
-    .{"acos"}, .{"atan"}, .{"atan2"}, .{"pow"},       .{"sqrt"},         .{"hypot"},    .{"log"}, .{"exp"}, .{"abs"}, .{"sign"}, .{"var"},
-    .{"env"},  .{"if"},   .{"attr"},  .{"calc-size"}, .{"-webkit-calc"}, .{"progress"},
+    .{"calc"}, .{"min"},  .{"max"},   .{"clamp"},     .{"round"},        .{"mod"},      .{"rem"},       .{"sin"},   .{"cos"}, .{"tan"},  .{"asin"},
+    .{"acos"}, .{"atan"}, .{"atan2"}, .{"pow"},       .{"sqrt"},         .{"hypot"},    .{"log"},       .{"exp"},   .{"abs"}, .{"sign"}, .{"var"},
+    .{"env"},  .{"if"},   .{"attr"},  .{"calc-size"}, .{"-webkit-calc"}, .{"progress"}, .{"-moz-calc"}, .{"style"},
 });
 
 fn expectMinified(source: []const u8, expected: []const u8) !void {
@@ -471,7 +594,22 @@ test "values keep their meaning" {
     try expectMinified("a{color:rgb(255, 0, 0);fill:rgb(1 2 3 / 50%);background:white var(--white)}", "a{color:red;fill:rgb(1 2 3/50%);background:#fff var(--white)}");
     try expectMinified("a{content:'\"';b:c/**/d;animation-name:white}", "a{content:'\"';b:c d;animation-name:white}");
     try expectMinified("a{height:100vh;height:100dvh;top:1px;top:2px}", "a{height:100vh;height:100dvh;top:2px}");
+    try expectMinified("a{flex:0px;margin:-0px;b:U+26 +2}@property --x{initial-value:0px}", "a{flex:0px;margin:0;b:U+26 2}@property --x{initial-value:0px}");
+    try expectMinified("a{color:rgb(50%,50%,50%);fill:#ff0000ff;b:#AABBCC #abcf}", "a{color:gray;fill:red;b:#ABC #abc}");
+    try expectMinified("a{color:rgb(1,2%,3);fill:attr(white);width:--Double(0px)}", "a{color:rgb(1,2%,3);fill:attr(white);width:--Double(0px)}");
+    try expectMinified("a{--x: 0px /* c */ 1px;--w:a/**/b}", "a{--x:0px 1px;--w:a/**/b}");
+    try expectMinified("@supports (height: 0dvh) and (color: rgb(0 0 0)){a{b:c}}", "@supports (height:0dvh) and (color:rgb(0 0 0)){a{b:c}}");
     try expectMinified("@font-face{unicode-range: U+0025-00FF, u+4?? }", "@font-face{unicode-range:U+0025-00FF, u+4??}");
+}
+
+test "declarations that something may still use" {
+    try expectMinified("a{display:-webkit-box;display:flex}", "a{display:-webkit-box;display:flex}");
+    try expectMinified("a{color:red;color:color-mix(in srgb,red,blue)}", "a{color:red;color:color-mix(in srgb,red,blue)}");
+    try expectMinified("a{color:oklch(0 0 0);color:red}", "a{color:red}");
+    try expectMinified("a{color:x;color:y;color:x}", "a{color:y;color:x}");
+    try expectMinified("a{color:red!important;color:blue}", "a{color:red!important}");
+    try expectMinified("a{color:oklch(0 0 0)!important;color:blue!important}", "a{color:blue!important}");
+    try expectMinified("a{--X:1;--x:2;--x:3;Color:red;color:blue}", "a{--X:1;--x:3;color:blue}");
 }
 
 test "selectors keep their meaning" {
@@ -486,7 +624,17 @@ test "broken input is kept" {
     try expectMinified("a{content:'x\\\r\ny'}d{e:f}", "a{content:'x\\\r\ny'}d{e:f}");
     try expectMinified("a{b:0px/**/.5px 1/**/--x}", "a{b:0 .5px 1 --x}");
     try expectMinified("a{b;c:d", "a{b;c:d}");
-    try expectMinified("}a{b:c}", "a{b:c}");
+    // No selector, so browsers ignore the rule. It must stay that way.
+    try expectMinified("}a{b:c}", "}a{b:c}");
+    try expectMinified("a{b:c}}; d{e:f}", "a{b:c}}; d{e:f}");
+    try expectMinified("a/**/b{c:d}.a/**/.b{c:d}", "a/**/b{c:d}.a.b{c:d}");
+    for ([_][]const u8{ "};", ";", "}", ")", "]", "};;}", "@", "\\", "x" }) |junk| {
+        const source = try std.mem.concat(std.testing.allocator, u8, &.{ "a{b:c}", junk });
+        defer std.testing.allocator.free(source);
+        const css = try minify(std.testing.allocator, source, .important);
+        defer std.testing.allocator.free(css);
+        try std.testing.expect(std.mem.startsWith(u8, css, "a{b:c}"));
+    }
     try expectMinified("a{content:'x", "a{content:\"x\"}");
     try expectMinified("\u{FEFF}a{b:c}", "a{b:c}");
     try expectMinified("a{b:url(x", "a{b:url(x)}");
