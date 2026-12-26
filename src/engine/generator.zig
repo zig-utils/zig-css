@@ -198,8 +198,7 @@ pub const Generator = struct {
         if (parsed.important) for (declarations) |*declaration| {
             declaration.value = try std.fmt.allocPrint(arena, "{s} !important", .{declaration.value});
         };
-        const children = style.child_selector orelse "";
-        var selector = try applied.finish(try std.mem.concat(arena, u8, &.{ style.pseudo_element orelse "", if (children.len > 0) " " else "", children }));
+        var selector = try applied.finish(style.pseudo_element orelse "", style.child_selector orelse "") orelse return;
         // `:where()` cannot hold a pseudo-element.
         if (style.defaults and std.mem.find(u8, selector, "::") == null)
             selector = try std.fmt.allocPrint(arena, ":where({s})", .{selector});

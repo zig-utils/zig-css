@@ -19,10 +19,9 @@ pub const Applied = struct {
     config: *const Config,
     /// The element that has the class.
     host: []const u8,
-    /// What the utility styles, with `host_mark` where the host goes. An
-    /// arbitrary variant such as `[&_a,&_p]` makes it several selectors, and
-    /// what follows applies to each.
-    selectors: []const []const u8 = &.{host_mark},
+    /// What the utility styles. An arbitrary variant such as `[&_a,&_p]` makes
+    /// it several, and what follows applies to each.
+    targets: []const Target = &.{.{ .base = host_mark }},
     /// Further conditions on the host.
     conditions: []const u8 = "",
     theme: []const u8 = "",
@@ -33,6 +32,13 @@ pub const Applied = struct {
     containers: std.ArrayList([]const u8) = .empty,
     other: std.ArrayList([]const u8) = .empty,
     starting_style: bool = false,
+
+    const Target = struct {
+        /// An element, with `host_mark` where the host goes.
+        base: []const u8,
+        /// The part of it that is styled, such as `::before`.
+        pseudo: []const u8 = "",
+    };
 
     /// Cannot be part of a class name.
     const host_mark = "\x00";
@@ -80,13 +86,9 @@ pub const Applied = struct {
         if (eql(u8, variant, "**")) return self.wrap(":is({s} *)");
         if (eql(u8, variant, "rtl") or eql(u8, variant, "ltr")) {
             const direction = try std.fmt.allocPrint(arena, ":is([dir=\"{0s}\"], [dir=\"{0s}\"] *)", .{variant});
-            const selectors = try arena.dupe([]const u8, self.selectors);
-            for (selectors) |*selector| {
-                // Nothing may follow a pseudo-element.
-                const at = std.mem.find(u8, selector.*, "::") orelse selector.len;
-                selector.* = try std.mem.concat(arena, u8, &.{ selector.*[0..at], direction, selector.*[at..] });
-            }
-            self.selectors = selectors;
+            const targets = try arena.dupe(Target, self.targets);
+            for (targets) |*target| target.base = try std.mem.concat(arena, u8, &.{ target.base, direction });
+            self.targets = targets;
             return true;
         }
         if (eql(u8, variant, "dark") or eql(u8, variant, "light")) {
@@ -106,15 +108,21 @@ pub const Applied = struct {
         return true;
     }
 
-    /// The complete selector. `suffix` goes after everything else, as the
-    /// children of `space-x-4` do.
-    pub fn finish(self: *const Applied, suffix: []const u8) Error![]const u8 {
+    /// The complete selector. `pseudo_element` and `children` are what the
+    /// utility itself styles: a placeholder, or the children `space-x-4` puts
+    /// its margin on. Null when no element can match.
+    pub fn finish(self: *const Applied, pseudo_element: []const u8, children: []const u8) Error!?[]const u8 {
         const arena = self.arena;
         const host = try std.mem.concat(arena, u8, &.{ self.host, self.conditions });
         var out: std.ArrayList(u8) = .empty;
-        for (self.selectors, 0..) |selector, i| {
-            const whole = try std.mem.replaceOwned(u8, arena, selector, host_mark, host);
-            try out.print(arena, "{s}{s}{s}{s}{s}{s}", .{ if (i > 0) ", " else "", self.theme, self.ancestors, self.sibling, whole, suffix });
+        for (self.targets, 0..) |target, i| {
+            // A pseudo-element has no children.
+            if (target.pseudo.len > 0 and (children.len > 0 or (pseudo_element.len > 0 and !canFollow(target.pseudo, pseudo_element)))) return null;
+            const base = try std.mem.replaceOwned(u8, arena, target.base, host_mark, host);
+            try out.print(arena, "{s}{s}{s}{s}{s}{s}{s}{s}{s}", .{
+                if (i > 0) ", " else "", self.theme,     self.ancestors,                    self.sibling, base,
+                target.pseudo,           pseudo_element, if (children.len > 0) " " else "", children,
+            });
         }
         return out.items;
     }
@@ -141,18 +149,34 @@ pub const Applied = struct {
         return rules.items;
     }
 
+    /// Put a condition after everything so far. Where that is a pseudo-element
+    /// the condition cannot follow, it is about the element instead:
+    /// `before:hover:underline` is `:hover::before`.
     fn append(self: *Applied, suffix: ?[]const u8) Error!bool {
         const present = suffix orelse return false;
-        const selectors = try self.arena.dupe([]const u8, self.selectors);
-        for (selectors) |*selector| selector.* = try std.mem.concat(self.arena, u8, &.{ selector.*, present });
-        self.selectors = selectors;
+        const targets = try self.arena.dupe(Target, self.targets);
+        for (targets) |*target| {
+            const follows = if (target.pseudo.len > 0) canFollow(target.pseudo, present) else startsWith(u8, present, "::");
+            if (follows) {
+                target.pseudo = try std.mem.concat(self.arena, u8, &.{ target.pseudo, present });
+            } else if (startsWith(u8, present, "::")) {
+                return false;
+            } else {
+                target.base = try std.mem.concat(self.arena, u8, &.{ target.base, present });
+            }
+        }
+        self.targets = targets;
         return true;
     }
 
     fn wrap(self: *Applied, comptime format: []const u8) Error!bool {
-        const selectors = try self.arena.dupe([]const u8, self.selectors);
-        for (selectors) |*selector| selector.* = try std.fmt.allocPrint(self.arena, format, .{selector.*});
-        self.selectors = selectors;
+        const targets = try self.arena.dupe(Target, self.targets);
+        for (targets) |*target| {
+            // A pseudo-element has no children.
+            if (target.pseudo.len > 0) return false;
+            target.base = try std.fmt.allocPrint(self.arena, format, .{target.base});
+        }
+        self.targets = targets;
         return true;
     }
 
@@ -184,14 +208,24 @@ pub const Applied = struct {
             }
             return true;
         }
-        var selectors: std.ArrayList([]const u8) = .empty;
+        var targets: std.ArrayList(Target) = .empty;
         for (try parser.splitTopLevel(self.arena, inner, ',')) |part| {
-            const pattern = std.mem.trim(u8, part, " ");
+            const own = splitPseudoElement(std.mem.trim(u8, part, " "));
             // It would style something that has nothing to do with the class.
-            if (std.mem.findScalar(u8, pattern, '&') == null) return false;
-            for (self.selectors) |selector| try selectors.append(self.arena, try std.mem.replaceOwned(u8, self.arena, pattern, "&", selector));
+            const last = std.mem.findScalarLast(u8, own.base, '&') orelse return false;
+            for (self.targets) |target| {
+                if (target.pseudo.len > 0) {
+                    // Nothing has a pseudo-element for a parent or a sibling.
+                    if (std.mem.findAny(u8, own.base[last..], " >+~") != null) return false;
+                    if (own.pseudo.len > 0 and !canFollow(target.pseudo, own.pseudo)) return false;
+                }
+                try targets.append(self.arena, .{
+                    .base = try std.mem.replaceOwned(u8, self.arena, own.base, "&", target.base),
+                    .pseudo = try std.mem.concat(self.arena, u8, &.{ target.pseudo, own.pseudo }),
+                });
+            }
         }
-        self.selectors = selectors.items;
+        self.targets = targets.items;
         return true;
     }
 
@@ -303,6 +337,40 @@ pub const Applied = struct {
         });
     }
 };
+
+const interactive_states: []const []const u8 = &.{ ":hover", ":focus", ":active", ":focus-visible", ":focus-within" };
+
+/// The only selectors that can come after a pseudo-element.
+const after_pseudo_element: std.StaticStringMap([]const []const u8) = .initComptime(.{
+    .{ "::before", &[_][]const u8{"::marker"} },       .{ "::after", &[_][]const u8{"::marker"} },
+    .{ "::placeholder", &[_][]const u8{} },            .{ "::marker", &[_][]const u8{} },
+    .{ "::backdrop", &[_][]const u8{} },               .{ "::selection", &[_][]const u8{} },
+    .{ "::first-letter", &[_][]const u8{} },           .{ "::first-line", &[_][]const u8{} },
+    .{ "::file-selector-button", interactive_states },
+});
+
+/// Whether `suffix` can come after the pseudo-element `pseudo`. Others, such as
+/// `::-webkit-scrollbar-thumb`, take any pseudo-class.
+fn canFollow(pseudo: []const u8, suffix: []const u8) bool {
+    const allowed = after_pseudo_element.get(pseudo) orelse return startsWith(u8, suffix, ":");
+    for (allowed) |selector| if (eql(u8, selector, suffix)) return true;
+    return false;
+}
+
+/// `&_p::before` as the element and its pseudo-element.
+fn splitPseudoElement(pattern: []const u8) Applied.Target {
+    var depth: usize = 0;
+    var i: usize = 0;
+    while (i < pattern.len) : (i += 1) switch (pattern[i]) {
+        '\\' => i += 1,
+        '(', '[' => depth += 1,
+        ')', ']' => depth -|= 1,
+        ':' => if (depth == 0 and startsWith(u8, pattern[i..], "::") and std.mem.findAny(u8, pattern[i..], " >+~&") == null)
+            return .{ .base = pattern[0..i], .pseudo = pattern[i..] },
+        else => {},
+    };
+    return .{ .base = pattern };
+}
 
 /// In front of a condition that is excluded, for browsers without `not (...)`.
 const not_all = "not all and ";
@@ -500,7 +568,7 @@ fn expectSelector(variants: []const u8, expected: []const u8, dark_mode: @FieldT
     var applied: Applied = .{ .arena = arena.allocator(), .config = &config, .host = ".x" };
     for (try parser.splitTopLevel(arena.allocator(), variants, ':')) |variant| try std.testing.expect(try applied.apply(variant));
     const rules = try applied.atRules();
-    const actual = if (rules.len > 0) try std.mem.join(arena.allocator(), " ", rules) else try applied.finish("");
+    const actual = if (rules.len > 0) try std.mem.join(arena.allocator(), " ", rules) else (try applied.finish("", "")).?;
     try std.testing.expectEqualStrings(expected, actual);
 }
 
@@ -521,6 +589,27 @@ test "every selector takes the variants that follow" {
     try expectSelector("[.a_&,.b_&]:group-hover", ".group:hover .a .x, .group:hover .b .x", .class);
     try expectSelector("[&_p,&_a]:*", ":is(.x p > *), :is(.x a > *)", .class);
     try expectSelector("[&:is(a,b)]", ".x:is(a,b)", .class);
+}
+
+test "conditions after a pseudo-element are about its element" {
+    try expectSelector("before:hover", ".x:hover::before", .class);
+    try expectSelector("hover:before", ".x:hover::before", .class);
+    try expectSelector("before:rtl", ".x:is([dir=\"rtl\"], [dir=\"rtl\"] *)::before", .class);
+    try expectSelector("before:[&:hover]", ".x:hover::before", .class);
+    try expectSelector("before:marker", ".x::before::marker", .class);
+    try expectSelector("file:hover", ".x::file-selector-button:hover", .class);
+    try expectSelector("[&_p::before,&_a]:hover", ".x p:hover::before, .x a:hover", .class);
+    try expectSelector("[&::-webkit-scrollbar-thumb]:hover", ".x::-webkit-scrollbar-thumb:hover", .class);
+
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const config: Config = .{ .theme = try .init(arena.allocator(), null) };
+    for ([_][]const u8{ "*", "after", "[&_a]", "[&+a]" }) |variant| {
+        var applied: Applied = .{ .arena = arena.allocator(), .config = &config, .host = ".x" };
+        try std.testing.expect(try applied.apply("before"));
+        try std.testing.expect(!try applied.apply(variant));
+        try std.testing.expectEqual(null, try applied.finish("", "> a"));
+    }
 }
 
 test "several conditions on other elements" {
