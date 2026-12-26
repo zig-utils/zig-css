@@ -24,17 +24,7 @@ memory; `-j1` limits it to one step at a time.
 `test/conformance/ts-css.json` holds what
 [ts-css](https://github.com/stacksjs/ts-css) generates for several thousand
 class names. `zig build test-conformance` compares every one of them. Where
-zig-css deliberately differs, the expected CSS is in
-`test/conformance/ours.json`, and classes ts-css does not have are in
-`additions.json` next to it. The differences:
-
-- a class whose arbitrary `animation` names a known animation also emits its
-  `@keyframes`;
-- class names cut off in the middle, or with a modifier that means nothing,
-  generate nothing;
-- the colors of a gradient leave room for a position, as in `from-10%`;
-- a length in brackets is a size, not a color, as in `border-[3px]`;
-- a zero inside `calc()` has a unit, as in `space-x-0`: browsers reject it
-  without one;
-- two variants that each look at another element, as in
-  `group-hover:group-focus:`, need not be about the same one.
+zig-css has to differ, the expected CSS goes in `test/conformance/ours.json`,
+which is empty at the moment. Classes that were added to the comparison by hand
+are in `additions.json` next to it. ts-css also registers some variables with
+`@property`; those rules are left out of the recorded output.
