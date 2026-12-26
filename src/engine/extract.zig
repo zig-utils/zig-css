@@ -61,14 +61,15 @@ const Scanner = struct {
     fn classAttributes(self: *Scanner, content: []const u8) Error!void {
         var tags: Tags = .{ .content = content };
         var from: usize = 0;
-        while (std.mem.findPos(u8, content, from, "lass")) |found| {
+        while (std.ascii.findIgnoreCasePos(content, from, "class")) |at| {
             const previous = from;
-            from = found + "lass".len;
-            if (found == 0 or (content[found - 1] != 'c' and content[found - 1] != 'C')) continue;
-            const at = found - 1;
+            from = at + "class".len;
+            const spelling = content[at..from];
+            const lowercase = std.mem.eql(u8, spelling, "class");
+            if (!lowercase and !std.mem.eql(u8, spelling, "Class") and !std.mem.eql(u8, spelling, "CLASS")) continue;
             const before = if (at > 0) content[at - 1] else 0;
             // `subclass` is a word of its own, `inputClass` and `enter-class` are not.
-            if (content[at] == 'c' and (isAlphanumeric(before) or before == '$')) continue;
+            if (lowercase and (isAlphanumeric(before) or before == '$')) continue;
             var start = at;
             while (start > previous and (isNameCharacter(content[start - 1]) or content[start - 1] == ':')) start -= 1;
             const prefix = content[start..at];
@@ -80,6 +81,13 @@ const Scanner = struct {
                     try self.expression(content[open + 1 .. end]);
                     from = end + 1;
                 };
+                continue;
+            }
+            // Blade's `@class(['flex', 'grid' => $on])`
+            if (before == '@' and std.mem.startsWith(u8, after, "(")) {
+                const end = self.closing(content, from) orelse continue;
+                try self.expression(content[from + 1 .. end]);
+                from = end + 1;
                 continue;
             }
             const alone = prefix.len == 0;
@@ -99,11 +107,11 @@ const Scanner = struct {
             }
 
             var rest = after;
-            for ([_][]const u8{ "Names", "Name", "es", ":list" }) |suffix| {
+            const suffix = for ([_][]const u8{ "Names", "Name", "es", ":list" }) |suffix| {
                 rest = std.mem.cutPrefix(u8, rest, suffix) orelse continue;
-                break;
-            }
-            // `[class]`, `[ngClass]`
+                break suffix;
+            } else "";
+            // `[class]`, `[ngClass]`, `"class": ...`, `setAttribute('class', ...)`
             const bracketed = start > 0 and content[start - 1] == '[' and std.mem.startsWith(u8, rest, "]");
             const quoted = start > 0 and rest.len > 0 and (rest[0] == '"' or rest[0] == '\'') and content[start - 1] == rest[0];
             if (bracketed or quoted) rest = rest[1..];
@@ -112,8 +120,11 @@ const Scanner = struct {
             rest = std.mem.trimStart(u8, rest, &std.ascii.whitespace);
             // Ruby's `:class => "flex"` is not an expression, unlike `:class="..."`.
             if (std.mem.startsWith(u8, rest, "=>")) bound = false;
-            rest = for ([_][]const u8{ "=>", "=", ":" }) |separator| {
-                if (std.mem.cutPrefix(u8, rest, separator)) |value| break value;
+            if (std.mem.startsWith(u8, rest, "==")) continue;
+            rest = for ([_][]const u8{ "=>", "=", "+=", ":", "," }) |separator| {
+                const value = std.mem.cutPrefix(u8, rest, separator) orelse continue;
+                if (separator[0] == ',' and !quoted) continue;
+                break value;
             } else continue;
             rest = std.mem.trimStart(u8, rest, &std.ascii.whitespace);
             // Lit's `class=${classMap({ flex: on })}`
@@ -139,25 +150,45 @@ const Scanner = struct {
                     try self.expression(rest[1..end]);
                     from = value_start + end + 1;
                 },
+                // `"<p class=\"flex\">"`
+                '\\' => {
+                    if (rest.len < 2 or (rest[1] != '"' and rest[1] != '\'') or self.patience == 0) continue;
+                    const end = std.mem.findPos(u8, rest, 2, rest[0..2]);
+                    if (!self.spend(end orelse rest.len)) continue;
+                    try self.markup(rest[2 .. end orelse continue]);
+                    from = value_start + end.? + 2;
+                },
                 // `<p class=flex>`
                 else => if (tight and tags.enclose(at)) {
-                    const value = rest[0 .. std.mem.findAny(u8, rest, ">" ++ std.ascii.whitespace) orelse rest.len];
+                    const value = rest[0 .. std.mem.findAny(u8, rest, ">\"'`" ++ std.ascii.whitespace) orelse rest.len];
                     try self.words(value, .markup);
                     from = value_start + value.len;
+                } else if (std.mem.eql(u8, suffix, "Name")) {
+                    // `el.className = open ? 'flex' : 'hidden'`
+                    const end = self.expressionEnd(content, value_start);
+                    try self.expression(content[value_start..end]);
+                    from = end;
                 },
             }
         }
     }
 
-    /// The arguments of functions that only take classes, as in `cn('flex')`
-    /// and `` tw`flex` ``.
+    /// The arguments of functions that only take classes, as in `cn('flex')`,
+    /// `` tw`flex` ``, `` tw.p`flex` `` and `` tw(Link)`flex` ``.
     fn classCalls(self: *Scanner, content: []const u8) Error!void {
         var from: usize = 0;
         while (std.mem.findAnyPos(u8, content, from, "(`")) |at| {
             from = at + 1;
             var start = at;
             while (start > 0 and (isAlphanumeric(content[start - 1]) or content[start - 1] == '_' or content[start - 1] == '$')) start -= 1;
-            if (!class_functions.has(content[start..at])) continue;
+            const name = content[start..at];
+            const tagged = content[at] == '`' and (isStyled(content[0..at]) or (start >= 3 and std.mem.eql(u8, content[start - 3 .. start], "tw.") and !(start > 3 and isWordCharacter(content[start - 4]))));
+            if (!tagged and !class_functions.has(name)) continue;
+            // The classes in `` tw(Link)`flex` `` come after the call.
+            if (content[at] == '(' and std.mem.eql(u8, name, "tw")) {
+                const end = at + 1 + nameEnd(content[at + 1 ..]);
+                if (std.mem.startsWith(u8, content[end..], ")`")) continue;
+            }
             if (content[at] == '`') {
                 const literal = try self.readLiteral(content, at, .expression) orelse continue;
                 try self.words(literal.text, .expression);
@@ -207,7 +238,18 @@ const Scanner = struct {
         return text.len;
     }
 
-    /// What closes the bracket at `open`, ignoring those in strings.
+    /// The last character of the string or comment at `start`, or `start` when
+    /// nothing closes it.
+    fn skip(self: *Scanner, text: []const u8, start: usize) usize {
+        if (self.patience == 0) return start;
+        const slash = text[start] == '/';
+        if (if (slash) commentEnd(text, start) else stringEnd(text, start)) |end| return end;
+        // It took reading everything to find out that nothing closes it.
+        if (!slash or std.mem.startsWith(u8, text[start..], "/*")) _ = self.spend(text.len - start);
+        return start;
+    }
+
+    /// What closes the bracket at `open`, ignoring those in strings and comments.
     fn closing(self: *Scanner, text: []const u8, open: usize) ?usize {
         if (self.patience == 0) return null;
         var i = open;
@@ -220,12 +262,9 @@ const Scanner = struct {
         };
         var depth: usize = 0;
         while (i < text.len) : (i += 1) switch (text[i]) {
-            '"', '\'', '`' => |quote| {
-                var end = i + 1;
-                while (end < text.len and text[end] != quote) end += if (text[end] == '\\') @as(usize, 2) else 1;
-                // An apostrophe in text is not a string.
-                if (end < text.len) i = end;
-            },
+            // An apostrophe in text is not a string.
+            '"', '\'', '`' => i = self.skip(text, i),
+            '/' => i = self.skip(text, i),
             else => |c| if (c == opener) {
                 depth += 1;
             } else if (c == closer) {
@@ -236,12 +275,26 @@ const Scanner = struct {
         return null;
     }
 
+    /// Where the expression at `start` ends that no bracket or quote encloses.
+    fn expressionEnd(self: *Scanner, text: []const u8, start: usize) usize {
+        var i = start;
+        while (i < text.len) : (i += 1) switch (text[i]) {
+            '"', '\'', '`' => i = self.skip(text, i),
+            '(', '[', '{' => i = self.closing(text, i) orelse i,
+            ',', ';', '\n', ')', ']', '}', '<', '>' => return i,
+            else => {},
+        };
+        return i;
+    }
+
     /// Plain attribute text, which a template may have put expressions into.
     fn markup(self: *Scanner, value: []const u8) Error!void {
         const text = try self.classes.arena.dupe(u8, value);
         for (holes) |hole| blankHoles(text, hole[0], hole[1]);
         std.mem.replaceScalar(u8, text, '`', ' ');
         try self.words(text, .markup);
+        // `class="[&amp;>p]:m-1"` is how HTML writes `[&>p]:m-1`.
+        if (std.mem.findScalar(u8, text, '&') != null) try self.words(try decodeEntities(self.classes.arena, text), .markup);
     }
 
     /// The string literals of an expression, and the names in `{ flex: on }`.
@@ -254,9 +307,11 @@ const Scanner = struct {
                         i += 1;
                         continue;
                     };
-                    try self.words(literal.text, .expression);
+                    // `variant === 'block'` asks about a word, it does not name a class.
+                    if (!isCompared(text, i, literal.end)) try self.words(literal.text, .expression);
                     i = literal.end;
                 },
+                '/' => i = self.skip(text, i) + 1,
                 // The quotes in `content-['x']` belong to the class.
                 '[' => i = if (i > 0 and text[i - 1] == '-') bracketEnd(text, i) orelse i + 1 else i + 1,
                 '{', ',' => {
@@ -345,7 +400,11 @@ const Scanner = struct {
                 copied = true;
             }
             if (c == '\\') {
-                if (i + 1 < content.len) try out.append(self.classes.arena, content[i + 1]);
+                // `'flex\ngrid'` is two classes.
+                if (i + 1 < content.len) try out.append(self.classes.arena, switch (content[i + 1]) {
+                    'n', 'r', 't' => ' ',
+                    else => |escaped| escaped,
+                });
                 i += 2;
             } else if (hole) {
                 const end = self.closing(content, i + 1) orelse return null;
@@ -386,22 +445,100 @@ const Scanner = struct {
     }
 };
 
-/// Splits at spaces outside square brackets.
+/// Splits at spaces outside square brackets, and at a `\n` that is written out.
 const Words = struct {
     text: []const u8,
     index: usize = 0,
 
     fn next(self: *Words) ?[]const u8 {
-        while (self.index < self.text.len and isSpace(self.text[self.index])) self.index += 1;
+        while (self.space()) |width| self.index += width;
         const start = self.index;
         var depth: usize = 0;
         while (self.index < self.text.len) : (self.index += 1) {
             const c = self.text[self.index];
-            if (c == '[') depth += 1 else if (c == ']') depth -|= 1 else if (depth == 0 and isSpace(c)) break;
+            if (c == '[') depth += 1 else if (c == ']') depth -|= 1 else if (depth == 0 and self.space() != null) break;
         }
         return if (self.index > start) self.text[start..self.index] else null;
     }
+
+    /// The length of the space here, if there is one.
+    fn space(self: *const Words) ?usize {
+        const rest = self.text[self.index..];
+        if (rest.len == 0) return null;
+        if (isSpace(rest[0])) return 1;
+        return if (rest.len > 1 and rest[0] == '\\' and std.mem.findScalar(u8, "nrt", rest[1]) != null) 2 else null;
+    }
 };
+
+/// The quote that closes the one at `start`.
+fn stringEnd(text: []const u8, start: usize) ?usize {
+    var i = start + 1;
+    while (i < text.len) : (i += 1) {
+        if (text[i] == '\\') i += 1 else if (text[i] == text[start]) return i;
+    }
+    return null;
+}
+
+/// The last character of the comment at `start`, if there is one: `url(//cdn)`
+/// has none.
+fn commentEnd(text: []const u8, start: usize) ?usize {
+    const rest = text[start..];
+    if (std.mem.startsWith(u8, rest, "/*")) return if (std.mem.findPos(u8, text, start + 2, "*/")) |end| end + 1 else null;
+    if (!std.mem.startsWith(u8, rest, "//")) return null;
+    if (start > 0 and std.mem.findScalar(u8, ",;(){}[]" ++ std.ascii.whitespace, text[start - 1]) == null) return null;
+    return std.mem.findScalarPos(u8, text, start, '\n');
+}
+
+/// Whether the literal from `start` to `end` is one side of a comparison.
+fn isCompared(text: []const u8, start: usize, end: usize) bool {
+    const before = std.mem.trimEnd(u8, text[0..start], &std.ascii.whitespace);
+    if (std.mem.endsWith(u8, before, "==") or std.mem.endsWith(u8, before, "!=")) return true;
+    const after = std.mem.trimStart(u8, text[end..], &std.ascii.whitespace);
+    return std.mem.startsWith(u8, after, "==") or std.mem.startsWith(u8, after, "!=");
+}
+
+/// Whether `text` ends in `tw(Link)`, called on a component.
+fn isStyled(text: []const u8) bool {
+    if (!std.mem.endsWith(u8, text, ")")) return false;
+    var start = text.len - 1;
+    while (start > 0 and (isWordCharacter(text[start - 1]) or text[start - 1] == '.')) start -= 1;
+    const before = std.mem.cutSuffix(u8, text[0..start], "tw(") orelse return false;
+    return before.len == 0 or !isWordCharacter(before[before.len - 1]);
+}
+
+fn isWordCharacter(c: u8) bool {
+    return isAlphanumeric(c) or c == '_' or c == '$';
+}
+
+/// The length of a name such as `Link` or `Menu.Item`.
+fn nameEnd(text: []const u8) usize {
+    for (text, 0..) |c, i| if (!isWordCharacter(c) and c != '.') return i;
+    return text.len;
+}
+
+const entities: std.StaticStringMap([]const u8) = .initComptime(.{
+    .{ "amp", "&" }, .{ "lt", "<" }, .{ "gt", ">" }, .{ "quot", "\"" }, .{ "apos", "'" }, .{ "#39", "'" }, .{ "#34", "\"" },
+});
+
+fn decodeEntities(arena: Allocator, text: []const u8) Error![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    var from: usize = 0;
+    while (std.mem.findScalarPos(u8, text, from, '&')) |at| {
+        try out.appendSlice(arena, text[from..at]);
+        from = at;
+        const longest = @min(text.len, at + "&quot;".len);
+        const end = std.mem.findScalarPos(u8, text[0..longest], at, ';');
+        if (end) |semicolon| if (entities.get(text[at + 1 .. semicolon])) |character| {
+            try out.appendSlice(arena, character);
+            from = semicolon + 1;
+            continue;
+        };
+        try out.append(arena, '&');
+        from += 1;
+    }
+    try out.appendSlice(arena, text[from..]);
+    return out.items;
+}
 
 /// Which tag, if any, the text around an index belongs to.
 const Tag = struct {
@@ -426,7 +563,8 @@ const Tag = struct {
 };
 
 const class_functions: std.StaticStringMap(void) = .initComptime(.{
-    .{"cn"}, .{"cx"}, .{"clsx"}, .{"cva"}, .{"tv"}, .{"tw"}, .{"twMerge"}, .{"twJoin"}, .{"classNames"}, .{"classnames"},
+    .{"cn"},     .{"cx"},         .{"clsx"},       .{"cva"},      .{"tv"},          .{"tw"},          .{"twMerge"},
+    .{"twJoin"}, .{"classNames"}, .{"classnames"}, .{"addClass"}, .{"toggleClass"}, .{"removeClass"},
 });
 
 /// What the template languages put their code between.
@@ -647,17 +785,36 @@ test "frameworks" {
     try expectClasses("<p [class.flex]=\"on\" [class.w-[1px]]=\"on\" [ngClass]=\"{ grid: on, 'm-1': !on }\" [class]=\"'p-1'\">", options, "flex w-[1px] grid m-1 p-1");
     try expectClasses("<X inputClassName=\"flex\" classNames={{ table: \"grid\", root: 'm-1' }} enter-class=\"p-1\">", options, "flex grid m-1 p-1");
     try expectClasses("<%= f class: [\"flex\", (\"grid\" if x)] %><%= f :class => 'm-1' %>{\"class\": \"p-1\"}", options, "flex grid m-1 p-1");
-    try expectClasses("<p class=\"<%= x ? \"flex\" : 'grid' %> m-1{% if x == \"y\" %} p-1{% endif %}\">", options, "m-1 p-1 flex grid y");
+    try expectClasses("<p class=\"<%= x ? \"flex\" : 'grid' %> m-1{% if x == \"y\" %} p-1{% endif %}\">", options, "m-1 p-1 flex grid");
     try expectClasses("el.className = 'flex'; el.classList.toggle('grid', x); el.className = `m-1`", options, "flex grid m-1");
     try expectClasses("<p class=${classMap({ flex: on, 'm-1': !on })}>", options, "flex m-1");
     try expectClasses("<p class=flex id=x><p class=>class = later; subclass: 'no', class: string", options, "flex");
+}
+
+test "markup" {
+    const options: Options = .{ .code_strings = false };
+    try expectClasses("<p CLASS=\"flex\">", options, "flex");
+    try expectClasses("<p class=\"[&amp;>p]:m-1 [&amp;&gt;p]:p-1\">", options, "[&>p]:m-1 [&>p]:p-1");
+    try expectClasses("<p class=\"bg-[url('/a_b.png')] [&_[data-x]]:flex\">", options, "bg-[url('/a_b.png')] [&_[data-x]]:flex");
+    try expectClasses("'<p class=\\\"flex p-1\\\">' + \"<p class='grid\\nm-1'>\"", options, "flex p-1 grid m-1");
+    try expectClasses("<p @class([\"flex\", \"grid\" => $on])>", options, "flex grid");
+}
+
+test "scripts" {
+    try expectClasses("cn(\n  \"flex\", // don't remove\n  /* it's */ \"grid\"\n)", .{}, "flex grid");
+    try expectClasses("cn(kind === \"block\" && \"flex\", \"table\" != kind)", .{}, "flex");
+    try expectClasses("el.className = on ? \"flex\" : \"grid\"; x = \"block\"", .{}, "flex grid");
+    try expectClasses("el.className += \" flex\"; if (el.className === \"grid\") {}", .{}, "flex");
+    try expectClasses("el.setAttribute(\"class\", \"flex\"); $(el).addClass(\"grid\")", .{}, "flex grid");
+    try expectClasses("tw.div`flex` + tw(Link)`grid` + tw(Menu.Item)`block` + atw.p`table` + tw('hidden')", .{}, "flex grid block hidden");
+    try expectClasses("const a = \"p-1\\nm-1\"", .{}, "p-1 m-1");
 }
 
 test "text that never closes" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const count = 20_000;
-    for ([_][]const u8{ "x = { class: b, ", "a => class=b; ", "class=\"{ ", "cn(( ", "class={ ", "[class.a ", "class=\"<% ", "<p class:a[ ", "cn`${ " }) |piece| {
+    for ([_][]const u8{ "x = { class: b, ", "a => class=b; ", "class=\"{ ", "cn(( ", "class={ ", "class=\\\" ", "className = ( ", "cn(/* ", "class={ /* ", "cn('\\", "className = '\\", "[class.a ", "class=\"<% ", "<p class:a[ ", "cn`${ " }) |piece| {
         const content = try arena.allocator().alloc(u8, piece.len * count);
         for (0..count) |i| @memcpy(content[i * piece.len ..][0..piece.len], piece);
         var classes: Classes = .{ .arena = arena.allocator() };
