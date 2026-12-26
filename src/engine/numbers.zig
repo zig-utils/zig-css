@@ -97,9 +97,12 @@ pub fn spacingRem(allocator: Allocator, text: []const u8) Allocator.Error!?[]con
     return try std.fmt.allocPrint(allocator, "{s}rem", .{try print(allocator, number * 0.25)});
 }
 
-/// `-4px` for `4px`. A function cannot take a sign, so it goes through `calc`.
+/// `-4px` for `4px`, and the other way around. A function cannot take a sign,
+/// so it goes through `calc`.
 pub fn negate(allocator: Allocator, text: []const u8) Allocator.Error![]const u8 {
-    if (std.mem.eql(u8, text, "0") or std.mem.startsWith(u8, text, "-")) return text;
+    if (std.mem.eql(u8, text, "0")) return text;
+    if (std.mem.cutPrefix(u8, text, "-")) |positive| return positive;
+    if (std.mem.cutPrefix(u8, text, "+")) |positive| return negate(allocator, positive);
     if (std.mem.findScalar(u8, text, '(') != null) return std.fmt.allocPrint(allocator, "calc({s} * -1)", .{text});
     return std.fmt.allocPrint(allocator, "-{s}", .{text});
 }
@@ -114,6 +117,13 @@ test "recognises numbers" {
     try std.testing.expect(isPercentage("50%"));
     try std.testing.expect(!isPercentage("%"));
     try std.testing.expect(hasUnit("90deg", &.{ "deg", "rad" }));
+}
+
+test negate {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const cases = [_][2][]const u8{ .{ "4px", "-4px" }, .{ "-4px", "4px" }, .{ "+4px", "-4px" }, .{ "0", "0" }, .{ "var(--x)", "calc(var(--x) * -1)" } };
+    for (cases) |case| try std.testing.expectEqualStrings(case[1], try negate(arena.allocator(), case[0]));
 }
 
 test "prints numbers" {

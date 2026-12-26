@@ -148,7 +148,7 @@ pub fn letterSpacing(ctx: *Context) Error!bool {
     if (text[0] == '-') {
         const positive = tracking.get(text[1..]) orelse return false;
         // Negating `tight` widens; a double minus would be invalid.
-        return ctx.emit("letter-spacing", std.mem.cutPrefix(u8, positive, "-") orelse try ctx.negate(positive));
+        return ctx.emit("letter-spacing", try ctx.negate(positive));
     }
     return ctx.maybe("letter-spacing", tracking.get(text));
 }
