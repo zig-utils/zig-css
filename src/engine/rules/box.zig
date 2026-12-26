@@ -234,5 +234,9 @@ pub fn borderRadius(ctx: *Context) Error!bool {
     const corner = std.mem.cutPrefix(u8, ctx.class.utility, "rounded-") orelse return false;
     const properties = corners.get(corner) orelse return false;
     const text = ctx.value() orelse return ctx.emitAll(properties, radii.get("DEFAULT"));
-    return ctx.emitAll(properties, radii.get(text) orelse ctx.arbitrary());
+    if (radii.get(text)) |radius| return ctx.emitAll(properties, radius);
+    // One corner has a space between its two radii, where `border-radius` has a slash.
+    const horizontal, const vertical = std.mem.cutScalar(u8, ctx.arbitrary() orelse return false, '/') orelse
+        return ctx.emitAll(properties, text);
+    return ctx.emitAll(properties, try ctx.print("{s} {s}", .{ std.mem.trim(u8, horizontal, " "), std.mem.trim(u8, vertical, " ") }));
 }
