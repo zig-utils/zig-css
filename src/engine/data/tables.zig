@@ -596,7 +596,7 @@ pub const interactivity_utilities: StyleMap = blk: {
         .{ "scrollbar-gutter-stable", &[_]Declaration{.{ .property = "scrollbar-gutter", .value = "stable" }} },
         .{ "scrollbar-gutter-both", &[_]Declaration{.{ .property = "scrollbar-gutter", .value = "stable both-edges" }} },
         .{ "filter-none", &[_]Declaration{.{ .property = "filter", .value = "none" }} },
-        .{ "backdrop-filter-none", &[_]Declaration{.{ .property = "backdrop-filter", .value = "none" }} },
+        .{ "backdrop-filter-none", &[_]Declaration{ .{ .property = "-webkit-backdrop-filter", .value = "none" }, .{ .property = "backdrop-filter", .value = "none" } } },
         .{ "appearance-base", &[_]Declaration{.{ .property = "appearance", .value = "base" }} },
         .{ "scheme-normal", &[_]Declaration{.{ .property = "color-scheme", .value = "normal" }} },
         .{ "color-scheme-normal", &[_]Declaration{.{ .property = "color-scheme", .value = "normal" }} },
