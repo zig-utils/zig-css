@@ -704,6 +704,7 @@ test "what is more specific comes last" {
     try expectOrder(&.{ "duration-300", "transition" }, &.{ ".transition", ".duration-300" });
     try expectOrder(&.{ "space-x-reverse", "space-x-4" }, &.{ ".space-x-4 > :not([hidden]) ~ :not([hidden])", ".space-x-reverse > :not([hidden]) ~ :not([hidden])" });
     try expectOrder(&.{ "shadow-red-500", "shadow-lg" }, &.{ ".shadow-lg", ".shadow-red-500" });
+    try expectOrder(&.{ "shadow-(--c)", "shadow-lg" }, &.{ ".shadow-lg", ".shadow-\\(--c\\)" });
     try expectOrder(&.{ "max-w-lg", "container" }, &.{ ".container", ".max-w-lg" });
     try expectOrder(&.{ "absolute", "p-1", "sr-only" }, &.{ ".sr-only", ".p-1" });
     try expectOrder(&.{ "absolute", "sr-only" }, &.{ ".sr-only", ".absolute" });
