@@ -154,13 +154,13 @@ const Printer = struct {
             },
             .hash => |name| try self.hash(name),
             .string => |string| {
-                const quote: u8 = if (self.options.minify and std.mem.findAny(u8, string.text, "\"\\") == null) '"' else string.quote;
+                const quote = self.quoteFor(string.text, string.quote);
                 try self.out.append(self.gpa, quote);
                 try self.text(string.text);
                 try self.out.append(self.gpa, quote);
             },
             .url => |url| {
-                const quote = if (url.quote != null and !needsQuotes(url.text)) null else url.quote;
+                const quote: ?u8 = if (url.quote != null and needsQuotes(url.text)) self.quoteFor(url.text, url.quote.?) else null;
                 try self.text("url(");
                 if (quote) |char| try self.out.append(self.gpa, char);
                 try self.text(url.text);
@@ -276,6 +276,11 @@ const Printer = struct {
             '<', '>', '=' => self.options.minify and place == .condition,
             else => false,
         };
+    }
+
+    /// `"` where the text allows it, so that everything repeats itself more.
+    fn quoteFor(self: *const Printer, value: []const u8, written: u8) u8 {
+        return if (self.options.minify and std.mem.findAny(u8, value, "\"\\") == null) '"' else written;
     }
 
     fn raw(self: *Printer, value: []const u8) Error!void {
