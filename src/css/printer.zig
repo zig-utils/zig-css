@@ -94,7 +94,13 @@ const Printer = struct {
                     self.unitless_zeros = false;
                 }
                 const before = self.out.items.len;
-                try self.node(declaration.value);
+                if (self.options.minify and declaration.value.data == .raw and std.ascii.eqlIgnoreCase(declaration.property, "unicode-range")) {
+                    var ranges = std.mem.splitScalar(u8, declaration.value.data.raw, ',');
+                    while (ranges.next()) |range| {
+                        try self.raw(std.mem.trim(u8, range, &std.ascii.whitespace));
+                        if (ranges.peek() != null) try self.text(",");
+                    }
+                } else try self.node(declaration.value);
                 // `--x:;` is invalid in older browsers.
                 if (self.out.items.len == before) try self.text(" ");
                 if (declaration.important) try self.text("!important");
@@ -599,7 +605,8 @@ test "values keep their meaning" {
     try expectMinified("a{color:rgb(1,2%,3);fill:attr(white);width:--Double(0px)}", "a{color:rgb(1,2%,3);fill:attr(white);width:--Double(0px)}");
     try expectMinified("a{--x: 0px /* c */ 1px;--w:a/**/b}", "a{--x:0px 1px;--w:a/**/b}");
     try expectMinified("@supports (height: 0dvh) and (color: rgb(0 0 0)){a{b:c}}", "@supports (height:0dvh) and (color:rgb(0 0 0)){a{b:c}}");
-    try expectMinified("@font-face{unicode-range: U+0025-00FF, u+4?? }", "@font-face{unicode-range:U+0025-00FF, u+4??}");
+    try expectMinified("a{b:url('x y')}", "a{b:url(\"x y\")}");
+    try expectMinified("@font-face{unicode-range: U+0025-00FF, u+4?? }", "@font-face{unicode-range:U+0025-00FF,u+4??}");
 }
 
 test "declarations that something may still use" {
