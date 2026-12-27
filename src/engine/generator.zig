@@ -569,7 +569,7 @@ const ranks: std.StaticStringMap(i8) = blk: {
 };
 /// Set several things that other utilities adjust.
 const foundations = [_][]const u8{
-    "container", "form", "outline-hidden",
+    "container", "form", "outline-hidden", "sr-only", "not-sr-only",
 };
 /// Set part of what a shorthand sets.
 const axes = [_][]const u8{
@@ -705,6 +705,8 @@ test "what is more specific comes last" {
     try expectOrder(&.{ "space-x-reverse", "space-x-4" }, &.{ ".space-x-4 > :not([hidden]) ~ :not([hidden])", ".space-x-reverse > :not([hidden]) ~ :not([hidden])" });
     try expectOrder(&.{ "shadow-red-500", "shadow-lg" }, &.{ ".shadow-lg", ".shadow-red-500" });
     try expectOrder(&.{ "max-w-lg", "container" }, &.{ ".container", ".max-w-lg" });
+    try expectOrder(&.{ "absolute", "p-1", "sr-only" }, &.{ ".sr-only", ".p-1" });
+    try expectOrder(&.{ "absolute", "sr-only" }, &.{ ".sr-only", ".absolute" });
     try expectOrder(&.{ "disabled:p-1", "active:p-1", "hover:p-1", "p-1" }, &.{ ".p-1", ".hover\\:p-1:hover", ".active\\:p-1:active", ".disabled\\:p-1:disabled" });
     try expectOrder(&.{ "md:dark:p-1", "dark:p-1", "md:p-1" }, &.{ ".md\\:p-1", ".dark\\:p-1", ".md\\:dark\\:p-1" });
 }
