@@ -188,7 +188,7 @@ pub fn decoration(ctx: *Context) Error!bool {
     if (!ctx.is("decoration")) return false;
     if (context.oneOf(text, &.{ "solid", "double", "dotted", "dashed", "wavy" })) return ctx.emit("text-decoration-style", text);
     if (context.oneOf(text, &.{ "auto", "from-font" })) return ctx.emit("text-decoration-thickness", text);
-    if (context.pixel_widths.get(text)) |width| return ctx.emit("text-decoration-thickness", width);
+    if (!ctx.class.arbitrary) if (try context.pixels(ctx, text)) |width| return ctx.emit("text-decoration-thickness", width);
     if (ctx.class.arbitrary) {
         if (color.modifierSlash(text) != null or ctx.kind(text) == .color) return ctx.maybe("text-decoration-color", try ctx.colorValue(text));
         return ctx.emit("text-decoration-thickness", text);
