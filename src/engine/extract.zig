@@ -107,8 +107,11 @@ const Scanner = struct {
             }
 
             var rest = after;
-            const suffix = for ([_][]const u8{ "Names", "Name", "es", ":list" }) |suffix| {
-                rest = std.mem.cutPrefix(u8, rest, suffix) orelse continue;
+            const suffix = for ([_][]const u8{ "Names", "Name", "es", ":list", "List" }) |suffix| {
+                const remaining = std.mem.cutPrefix(u8, rest, suffix) orelse continue;
+                // Solid's `classList={{ flex: on }}`
+                if (std.mem.eql(u8, suffix, "List") and !std.mem.startsWith(u8, remaining, "=")) continue;
+                rest = remaining;
                 break suffix;
             } else "";
             // `[class]`, `[ngClass]`, `"class": ...`, `setAttribute('class', ...)`
@@ -788,6 +791,7 @@ test "frameworks" {
     try expectClasses("<p class=\"<%= x ? \"flex\" : 'grid' %> m-1{% if x == \"y\" %} p-1{% endif %}\">", options, "m-1 p-1 flex grid");
     try expectClasses("el.className = 'flex'; el.classList.toggle('grid', x); el.className = `m-1`", options, "flex grid m-1");
     try expectClasses("<p class=${classMap({ flex: on, 'm-1': !on })}>", options, "flex m-1");
+    try expectClasses("<p classList={{ flex: on(), \"grid p-1\": true }}>", options, "flex grid p-1");
     try expectClasses("<p class=flex id=x><p class=>class = later; subclass: 'no', class: string", options, "flex");
 }
 
