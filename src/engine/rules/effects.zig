@@ -5,6 +5,7 @@ const context = @import("context.zig");
 const color = @import("../color.zig");
 const numbers = @import("../numbers.zig");
 const tables = @import("../data/tables.zig");
+const splitTopLevel = @import("../parser.zig").splitTopLevel;
 const Context = context.Context;
 const Error = context.Error;
 const StringMap = context.StringMap;
@@ -76,26 +77,51 @@ fn putShadow(ctx: *Context, shadow: []const u8) Error!void {
     try ctx.put("--tc-shadow-colored", try recolor(ctx, shadow, "", "var(--tc-shadow-color)"));
 }
 
-/// The shadow with each `rgb()` replaced by `replacement`, or wrapped in the
-/// variable called `variable` if it has one.
+/// The shadow with each of its colors replaced by `replacement`, or wrapped in
+/// the variable called `variable` if it has one. A name or a variable is a color
+/// when nothing else in the shadow is.
 fn recolor(ctx: *const Context, shadow: []const u8, variable: []const u8, replacement: ?[]const u8) Error![]const u8 {
     var out: std.ArrayList(u8) = .empty;
-    var rest = shadow;
-    while (std.mem.find(u8, rest, "rgb")) |start| {
-        const after = rest[start + 3 ..];
-        const open: usize = if (std.mem.startsWith(u8, after, "a(")) 2 else if (std.mem.startsWith(u8, after, "(")) 1 else {
-            try out.appendSlice(ctx.arena, rest[0 .. start + 3]);
-            rest = after;
+    for (try splitTopLevel(ctx.arena, shadow, ','), 0..) |layer, i| {
+        if (i > 0) try out.append(ctx.arena, ',');
+        const text = std.mem.trimStart(u8, layer, " ");
+        try out.appendSlice(ctx.arena, layer[0 .. layer.len - text.len]);
+        const parts = try splitTopLevel(ctx.arena, std.mem.trimEnd(u8, text, " "), ' ');
+        if (parts.len < 2) {
+            try out.appendSlice(ctx.arena, text);
             continue;
+        }
+        const at = for (parts, 0..) |part, n| {
+            if (color.isLiteral(part) and !std.mem.startsWith(u8, part, "var(")) break n;
+        } else last: {
+            var n = parts.len;
+            while (n > 0) if (!isGeometry(parts[n - 1])) break :last n - 1 else {
+                n -= 1;
+            };
+            break :last parts.len;
         };
-        const close = std.mem.findScalarPos(u8, after, open, ')') orelse break;
-        try out.appendSlice(ctx.arena, rest[0..start]);
-        const found = replacement orelse rest[start .. start + 3 + close + 1];
-        if (variable.len > 0) try out.print(ctx.arena, "var({s}, {s})", .{ variable, found }) else try out.appendSlice(ctx.arena, found);
-        rest = after[close + 1 ..];
+        for (parts, 0..) |part, n| {
+            if (n > 0) try out.append(ctx.arena, ' ');
+            if (n == at) try putColor(ctx, &out, part, variable, replacement) else try out.appendSlice(ctx.arena, part);
+        }
+        if (at < parts.len) continue;
+        try out.append(ctx.arena, ' ');
+        try putColor(ctx, &out, "currentcolor", variable, replacement);
     }
-    try out.appendSlice(ctx.arena, rest);
     return out.items;
+}
+
+fn putColor(ctx: *const Context, out: *std.ArrayList(u8), own: []const u8, variable: []const u8, replacement: ?[]const u8) Error!void {
+    const found = replacement orelse own;
+    if (variable.len > 0) try out.print(ctx.arena, "var({s}, {s})", .{ variable, found }) else try out.appendSlice(ctx.arena, found);
+}
+
+/// What a shadow has besides a color: `inset`, and lengths.
+fn isGeometry(part: []const u8) bool {
+    if (part.len == 0 or std.ascii.isDigit(part[0]) or std.mem.findScalar(u8, "-+.", part[0]) != null) return true;
+    if (std.ascii.eqlIgnoreCase(part, "inset")) return true;
+    for ([_][]const u8{ "calc(", "min(", "max(", "clamp(", "round(" }) |function| if (std.ascii.startsWithIgnoreCase(part, function)) return true;
+    return false;
 }
 
 const inset_geometry: StringMap = .initComptime(.{
@@ -175,6 +201,7 @@ pub fn ring(ctx: *Context) Error!bool {
             const present = text orelse break :width "1px";
             if (std.mem.eql(u8, present, "inset")) return ctx.emit("--tc-ring-inset", "inset");
             if (try ctx.colorValue(present)) |found| return ctx.emit("--tc-ring-color", found);
+            if (ctx.class.modified) return false;
             break :width try context.pixels(ctx, present) orelse return false;
         };
         try ctx.put("--tc-ring-offset-shadow", "var(--tc-ring-inset,) 0 0 0 var(--tc-ring-offset-width, 0px) var(--tc-ring-offset-color, #fff)");
@@ -201,7 +228,6 @@ fn opacityValue(ctx: *const Context, text: []const u8) Error!?[]const u8 {
     if (!numbers.isDecimal(text)) return null;
     const percent = numbers.leadingFloat(text).?;
     return if (percent <= 100) try numbers.print(ctx.arena, percent / 100) else null;
-            if (ctx.class.modified) return false;
 }
 
 pub fn outline(ctx: *Context) Error!bool {
@@ -255,14 +281,14 @@ const blur_sizes: StringMap = .initComptime(.{
     .{ "lg", "16px" }, .{ "xl", "24px" }, .{ "2xl", "40px" },    .{ "3xl", "64px" },
 });
 
-const drop_shadows: StringMap = .initComptime(.{
-    .{ "sm", "drop-shadow(0 1px 1px rgb(0 0 0 / 0.05))" },
-    .{ "DEFAULT", "drop-shadow(0 1px 2px rgb(0 0 0 / 0.1)) drop-shadow(0 1px 1px rgb(0 0 0 / 0.06))" },
-    .{ "md", "drop-shadow(0 4px 3px rgb(0 0 0 / 0.07)) drop-shadow(0 2px 2px rgb(0 0 0 / 0.06))" },
-    .{ "lg", "drop-shadow(0 10px 8px rgb(0 0 0 / 0.04)) drop-shadow(0 4px 3px rgb(0 0 0 / 0.1))" },
-    .{ "xl", "drop-shadow(0 20px 13px rgb(0 0 0 / 0.03)) drop-shadow(0 8px 5px rgb(0 0 0 / 0.08))" },
-    .{ "2xl", "drop-shadow(0 25px 25px rgb(0 0 0 / 0.15))" },
-    .{ "none", "drop-shadow(0 0 #0000)" },
+const drop_shadows: std.StaticStringMap([]const []const u8) = .initComptime(.{
+    .{ "xs", &.{"0 1px 1px rgb(0 0 0 / 0.05)"} },
+    .{ "sm", &.{"0 1px 2px rgb(0 0 0 / 0.15)"} },
+    .{ "DEFAULT", &.{ "0 1px 2px rgb(0 0 0 / 0.1)", "0 1px 1px rgb(0 0 0 / 0.06)" } },
+    .{ "md", &.{"0 3px 3px rgb(0 0 0 / 0.12)"} },
+    .{ "lg", &.{"0 4px 4px rgb(0 0 0 / 0.15)"} },
+    .{ "xl", &.{"0 9px 7px rgb(0 0 0 / 0.1)"} },
+    .{ "2xl", &.{"0 25px 25px rgb(0 0 0 / 0.15)"} },
 });
 
 pub fn filter(ctx: *Context) Error!bool {
@@ -283,14 +309,20 @@ pub fn filter(ctx: *Context) Error!bool {
     if (ctx.is("drop-shadow")) {
         const text = ctx.value() orelse "DEFAULT";
         if (hasStrayOpacity(ctx)) return false;
+        if (std.mem.eql(u8, text, "none")) return emitFilter(ctx, "drop-shadow", "drop-shadow(0 0 #0000)");
         if (!ctx.class.arbitrary) {
             const parts = color.split(text, false) orelse return false;
-            if (drop_shadows.get(parts.name)) |shadow| {
+            if (drop_shadows.get(parts.name)) |shadows| {
                 const replacement = if (parts.opacity) |alpha| try color.applyOpacity(ctx.arena, "#000", alpha) else null;
-                return emitFilter(ctx, "drop-shadow", try recolor(ctx, shadow, "--tc-drop-shadow-color", replacement));
+                var functions: std.ArrayList(u8) = .empty;
+                for (shadows, 0..) |shadow, i| {
+                    if (i > 0) try functions.append(ctx.arena, ' ');
+                    try functions.print(ctx.arena, "drop-shadow({s})", .{try recolor(ctx, shadow, "--tc-drop-shadow-color", replacement)});
+                }
+                return emitFilter(ctx, "drop-shadow", functions.items);
             }
         }
-        if (ctx.class.arbitrary and (hasSpace(text) or ctx.kind(text) != .color and !color.isLiteral(text)))
+        if (ctx.class.arbitrary and (hasSpace(text) or (!ctx.class.modified and ctx.kind(text) == .unknown)))
             return emitFilter(ctx, "drop-shadow", try ctx.print("drop-shadow({s})", .{text}));
         return ctx.maybe("--tc-drop-shadow-color", try ctx.colorValue(text));
     }
