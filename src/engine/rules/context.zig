@@ -111,7 +111,7 @@ pub const Context = struct {
     /// `spacing`, also accepting fractions and the names in `names`.
     pub fn size(self: *const Context, token: []const u8, names: StringMap) Error!?[]const u8 {
         if (!self.class.arbitrary and std.mem.findScalar(u8, token, '/') != null)
-            return numbers.fractionToPercent(self.arena, token);
+            return if (token[0] == '-') null else numbers.fractionToPercent(self.arena, token);
         if (self.theme.spacing.get(token)) |hit| return hit;
         if (names.get(token)) |hit| return hit;
         if (self.class.arbitrary) return token;
