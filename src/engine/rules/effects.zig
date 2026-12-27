@@ -112,7 +112,7 @@ pub fn insetShadow(ctx: *Context) Error!bool {
     }
     if (ctx.is("inset-ring") and ctx.class.arbitrary) {
         if (try ctx.colorValue(text)) |found| return ctx.emit("--tc-inset-ring-color", found);
-        return insetRingLayer(ctx, text);
+        return !ctx.class.modified and try insetRingLayer(ctx, text);
     }
     if (!ctx.is("inset") or ctx.class.arbitrary) return false;
     if (std.mem.cutPrefix(u8, text, "shadow-")) |token| {
@@ -201,6 +201,7 @@ fn opacityValue(ctx: *const Context, text: []const u8) Error!?[]const u8 {
     if (!numbers.isDecimal(text)) return null;
     const percent = numbers.leadingFloat(text).?;
     return if (percent <= 100) try numbers.print(ctx.arena, percent / 100) else null;
+            if (ctx.class.modified) return false;
 }
 
 pub fn outline(ctx: *Context) Error!bool {

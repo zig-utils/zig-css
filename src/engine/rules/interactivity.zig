@@ -79,7 +79,7 @@ pub fn svg(ctx: *Context) Error!bool {
     if (ctx.is("fill") or ctx.is("stroke")) {
         if (std.mem.eql(u8, text, "none") or (ctx.class.arbitrary and isPaintSource(text))) return ctx.emit(ctx.class.utility, text);
         if (try ctx.colorValue(text)) |found| return ctx.emit(ctx.class.utility, found);
-        return ctx.is("stroke") and (ctx.class.arbitrary or numbers.isDecimal(text)) and try ctx.emit("stroke-width", text);
+        return ctx.is("stroke") and !ctx.class.modified and (ctx.class.arbitrary or numbers.isDecimal(text)) and try ctx.emit("stroke-width", text);
     }
     if (ctx.is("stroke-dasharray"))
         return (ctx.class.arbitrary or numbers.isDecimal(text) or std.mem.eql(u8, text, "none")) and try ctx.emit("stroke-dasharray", text);
