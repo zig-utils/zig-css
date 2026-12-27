@@ -59,7 +59,10 @@ pub fn masks(ctx: *Context) Error!bool {
     const text = ctx.value() orelse return false;
     if (ctx.class.arbitrary) if (std.mem.cutPrefix(u8, ctx.class.utility, "mask-")) |rest| {
         // `mask-t-from-[3px]` differs from `mask-t-from-4` only in its value.
-        if (try gradient(ctx, try ctx.print("{s}-{s}", .{ rest, text }))) return true;
+        const complete = for ([_][]const u8{ "-from", "-to", "-at" }) |end| {
+            if (std.mem.endsWith(u8, rest, end)) break true;
+        } else std.mem.findScalar(u8, rest, '-') == null;
+        if (complete and try gradient(ctx, try ctx.print("{s}-{s}", .{ rest, text }))) return true;
         ctx.style = .{};
     };
     if (!ctx.is("mask")) return longhand(ctx, text);
