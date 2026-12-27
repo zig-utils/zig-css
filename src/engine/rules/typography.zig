@@ -66,8 +66,7 @@ pub fn fontSize(ctx: *Context) Error!bool {
         const after = text[slash + 1 ..];
         if (after.len > 0 and (ctx.theme.font_size.contains(before) or ctx.class.arbitrary)) {
             text = before;
-            const bare = try parser.unwrap(ctx.arena, after) orelse after;
-            height = if (ctx.class.modifier_arbitrary) bare else try lineHeight(ctx, bare) orelse bare;
+            height = try parser.unwrap(ctx.arena, after) orelse if (ctx.class.modifier_arbitrary) after else try lineHeight(ctx, after) orelse after;
         }
     }
     if (ctx.class.arbitrary) {
