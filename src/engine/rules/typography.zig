@@ -174,8 +174,7 @@ pub fn lineClamp(ctx: *Context) Error!bool {
 pub fn lists(ctx: *Context) Error!bool {
     const text = ctx.value() orelse return false;
     if (ctx.is("list-image")) {
-        if (ctx.class.arbitrary or std.mem.eql(u8, text, "none")) return ctx.emit("list-style-image", text);
-        return ctx.emitFormat("list-style-image", "url({s})", .{text});
+        return (ctx.class.arbitrary or std.mem.eql(u8, text, "none")) and try ctx.emit("list-style-image", text);
     }
     return ctx.is("list") and context.oneOf(text, &.{ "none", "disc", "decimal" }) and try ctx.emit("list-style-type", text);
 }
