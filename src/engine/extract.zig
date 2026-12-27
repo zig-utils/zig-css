@@ -791,6 +791,7 @@ test "frameworks" {
     try expectClasses("<p class=\"<%= x ? \"flex\" : 'grid' %> m-1{% if x == \"y\" %} p-1{% endif %}\">", options, "m-1 p-1 flex grid");
     try expectClasses("el.className = 'flex'; el.classList.toggle('grid', x); el.className = `m-1`", options, "flex grid m-1");
     try expectClasses("<p class=${classMap({ flex: on, 'm-1': !on })}>", options, "flex m-1");
+    try expectClasses("<p class=\"w-(--a,var(--b)) text-(length:--a,calc(var(--b)*2))/[1] w-(1px)\">", options, "w-(--a,var(--b)) text-(length:--a,calc(var(--b)*2))/[1]");
     try expectClasses("<p classList={{ flex: on(), \"grid p-1\": true }}>", options, "flex grid p-1");
     try expectClasses("<p class=flex id=x><p class=>class = later; subclass: 'no', class: string", options, "flex");
 }
