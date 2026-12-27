@@ -4,6 +4,7 @@ const std = @import("std");
 const context = @import("context.zig");
 const color = @import("../color.zig");
 const numbers = @import("../numbers.zig");
+const splitTopLevel = @import("../parser.zig").splitTopLevel;
 const Context = context.Context;
 const Error = context.Error;
 const StringMap = context.StringMap;
@@ -55,6 +56,8 @@ pub fn colors(ctx: *Context) Error!bool {
             if (ctx.is("bg")) for (image_functions) |name| {
                 if (std.ascii.startsWithIgnoreCase(text, name)) return plain and try ctx.emit("background-image", text);
             };
+            const bare = if (plain) text else if (color.split(text, ctx.class.modifier_arbitrary)) |parts| parts.name else text;
+            if (ctx.is("bg") and try isPosition(ctx, bare)) return plain and try ctx.emit("background-position", text);
         }
     }
     const parts = color.split(text, ctx.class.modifier_arbitrary) orelse return false;
@@ -63,6 +66,32 @@ pub fn colors(ctx: *Context) Error!bool {
     if (color.keyword(parts.name)) |keyword| return ctx.emit(property, keyword);
     if (!ctx.class.arbitrary) return false;
     return ctx.emit(property, if (parts.opacity) |opacity| try color.applyOpacity(ctx.arena, parts.name, opacity) else parts.name);
+}
+
+/// `center`, `left 10px top` or `50%`: where a background goes, not its color.
+fn isPosition(ctx: *const Context, text: []const u8) Error!bool {
+    for (try splitTopLevel(ctx.arena, text, ' ')) |part| {
+        if (part.len == 0) continue;
+        if (std.ascii.startsWithIgnoreCase(part, "calc(")) {
+            if (std.mem.findScalar(u8, part, ',') != null or part[part.len - 1] != ')') return false;
+            continue;
+        }
+        const known = for ([_][]const u8{ "center", "top", "right", "bottom", "left" }) |side| {
+            if (std.ascii.eqlIgnoreCase(part, side)) break true;
+        } else false;
+        if (!known and !isMeasure(part)) return false;
+    }
+    return true;
+}
+
+/// A number, with or without a unit.
+fn isMeasure(part: []const u8) bool {
+    const number = if (part[0] == '-' or part[0] == '+') part[1..] else part;
+    const unit = std.mem.trimStart(u8, number, "0123456789.");
+    if (unit.len == number.len) return false;
+    if (std.mem.eql(u8, unit, "%")) return true;
+    for (unit) |c| if (!std.ascii.isAlphabetic(c)) return false;
+    return true;
 }
 
 /// `word:rest`, which is not a color.
