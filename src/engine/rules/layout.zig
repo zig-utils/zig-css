@@ -241,12 +241,12 @@ pub fn container(ctx: *Context) Error!bool {
         return ctx.emit("max-width", width);
     }
     const query = std.mem.cutPrefix(u8, ctx.class.base, "@container") orelse return false;
-    if (query.len == 0) return ctx.emit("container-type", "inline-size");
-    if (std.mem.eql(u8, query, "-normal")) return ctx.emit("container-type", "normal");
-    const both = std.mem.cutPrefix(u8, query, "-size");
-    const container_type = if (both != null) "size" else "inline-size";
-    if (both) |rest| if (rest.len == 0) return ctx.emit("container-type", container_type);
-    const name = std.mem.cutPrefix(u8, both orelse query, "/") orelse return false;
+    const container_type, const rest = for ([_][]const u8{ "normal", "size" }) |name| {
+        const tail = std.mem.cutPrefix(u8, query, "-") orelse continue;
+        break .{ name, std.mem.cutPrefix(u8, tail, name) orelse continue };
+    } else .{ "inline-size", query };
+    if (rest.len == 0) return ctx.emit("container-type", container_type);
+    const name = std.mem.cutPrefix(u8, rest, "/") orelse return false;
     if (name.len == 0) return false;
     try ctx.put("container-type", container_type);
     return ctx.emit("container-name", name);
